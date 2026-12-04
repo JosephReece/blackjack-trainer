@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Rust shell: its build output contains generated JavaScript.
+    "src-tauri/**",
   ]),
 ]);
 

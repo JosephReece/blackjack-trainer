@@ -37,5 +37,6 @@
     "hi-lo",
     "trainer",
     "tauri"
-  ]
+  ],
+  "license": "MIT"
 }

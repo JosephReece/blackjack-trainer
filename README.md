@@ -33,6 +33,27 @@ npm run dev          # browser only, http://localhost:3000
 npm run app:build    # release bundle in src-tauri/target/release/bundle/
 ```
 
+## Download
+
+Installers for macOS (Apple silicon and Intel), Windows and Linux are attached to each [GitHub Release](../../releases).
+
+The app isn't code-signed yet:
+- **macOS:** if it says the app is damaged or from an unidentified developer, right-click it in Applications and choose Open, or run `xattr -cr "/Applications/Joe's Blackjack Trainer.app"` once.
+- **Windows:** if SmartScreen warns you, choose More info > Run anyway.
+
+## Releasing
+
+CI (`.github/workflows/ci.yml`) lints, type-checks and builds every push and pull request.
+
+To publish a release, tag a version and push the tag:
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+The release workflow (`.github/workflows/release.yml`) builds installers on macOS, Windows and Linux, uploads them to a new GitHub Release named after the tag, and publishes it. The tag sets the app's version, so there's nothing to bump by hand. Use plain `vX.Y.Z` tags: Windows installers can't take versions like `1.0.0-beta`.
+
 ## Keyboard
 
 | Key | Action |
@@ -49,3 +70,7 @@ npm run app:build    # release bundle in src-tauri/target/release/bundle/
 ## Notes
 
 Strategy charts are multi-deck; EV figures come from an infinite-deck model. Deviation indices are Hi-Lo values. House-rule presets reflect typical published rules and vary between casinos, so check the table's rule card.
+
+## Licence
+
+[MIT](LICENSE)
