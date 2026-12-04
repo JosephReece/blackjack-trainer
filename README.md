@@ -37,9 +37,7 @@ npm run app:build    # release bundle in src-tauri/target/release/bundle/
 
 Installers for macOS (Apple silicon and Intel), Windows and Linux are attached to each [GitHub Release](../../releases).
 
-The app isn't code-signed yet:
-- **macOS:** if it says the app is damaged or from an unidentified developer, right-click it in Applications and choose Open, or run `xattr -cr "/Applications/Joe's Blackjack Trainer.app"` once.
-- **Windows:** if SmartScreen warns you, choose More info > Run anyway.
+macOS builds are signed and notarised once signing is configured (see [Code signing](#code-signing-macos)). Windows builds are not signed: if SmartScreen warns you, choose More info > Run anyway. If a macOS build is unsigned, right-click the app in Applications and choose Open the first time.
 
 ## Releasing
 
@@ -53,6 +51,39 @@ git push origin v0.2.0
 ```
 
 The release workflow (`.github/workflows/release.yml`) builds installers on macOS, Windows and Linux, uploads them to a new GitHub Release named after the tag, and publishes it. The tag sets the app's version, so there's nothing to bump by hand. Use plain `vX.Y.Z` tags: Windows installers can't take versions like `1.0.0-beta`.
+
+## Code signing (macOS)
+
+Release builds are signed with a Developer ID certificate and notarised by Apple once these secrets exist in the repository's protected **release** environment. That environment only runs for `v*` tags, and only the repository admin can create those tags. Until the secrets are added, releases are built unsigned.
+
+| Secret | Value |
+| --- | --- |
+| `APPLE_CERTIFICATE` | Developer ID Application certificate exported as `.p12`, base64-encoded |
+| `APPLE_CERTIFICATE_PASSWORD` | The password set when exporting the `.p12` |
+| `APPLE_SIGNING_IDENTITY` | e.g. `Developer ID Application: Your Name (TEAMID)` |
+| `APPLE_API_ISSUER` | App Store Connect API issuer ID |
+| `APPLE_API_KEY` | App Store Connect API key ID |
+| `APPLE_API_PRIVATE_KEY` | Contents of the downloaded `AuthKey_<KEYID>.p8` |
+
+Setup, done once on the Mac that holds your Apple Developer account:
+
+1. **Certificate request.** Keychain Access > Certificate Assistant > Request a Certificate From a Certificate Authority. Enter your email, choose *Saved to disk*.
+2. **Certificate.** At [developer.apple.com > Certificates](https://developer.apple.com/account/resources/certificates/add) choose **Developer ID Application**, upload the request, download the `.cer` and double-click it to add it to your keychain.
+3. **Export.** In Keychain Access > My Certificates, right-click the new certificate > Export as `.p12` and set a password.
+4. **API key** (for notarisation). In [App Store Connect > Users and Access > Integrations](https://appstoreconnect.apple.com/access/integrations/api), generate a Team Key with the *Developer* role. Download the `.p8` (it can only be downloaded once) and note the Key ID and Issuer ID.
+5. **Secrets.** From the repository folder, run these. Each prompts for, or reads, the value without echoing it:
+
+   ```bash
+   base64 -i certificate.p12 | gh secret set APPLE_CERTIFICATE --env release
+   gh secret set APPLE_CERTIFICATE_PASSWORD --env release
+   security find-identity -v -p codesigning   # copy the "Developer ID Application: …" name
+   gh secret set APPLE_SIGNING_IDENTITY --env release
+   gh secret set APPLE_API_ISSUER --env release
+   gh secret set APPLE_API_KEY --env release
+   gh secret set APPLE_API_PRIVATE_KEY --env release < AuthKey_KEYID.p8
+   ```
+
+6. Delete the exported `.p12` and `.p8` files (keep a backup in a password manager). Signing files are git-ignored as a safety net.
 
 ## Keyboard
 

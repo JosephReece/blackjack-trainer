@@ -45,3 +45,13 @@ next-env.d.ts
 
 # local editor / assistant tooling
 /.claude/
+
+# code-signing material: never commit certificates or private keys
+*.p12
+*.p8
+*.cer
+*.certSigningRequest
+*.mobileprovision
+*.keychain
+*.keychain-db
+*.b64
