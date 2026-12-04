@@ -1,0 +1,697 @@
+import { Card, Shoe, cardOfValue, handTotal, pick, randInt, upValue, value } from "./cards";
+import { SYSTEMS, estimateDecks, initialCount, roundTc, tag } from "./counting";
+import { Deviation, FAB4, I18, INSURANCE_INDEX, correctPlay, describeDev } from "./deviations";
+import { rulesOf } from "./settings";
+import type { HandType, Settings } from "./settings";
+import { ACTION_LABEL, Action, Rules, allowedFor, codeByTotal, doubleAllowed, handLabel, resolve, upLabel } from "./strategy";
+
+export type Category = HandType | "deviations" | "bet" | "count" | "truecount" | "insurance" | "countcheck";
+
+interface Base {
+  id: number;
+  category: Category;
+  /** cards seen by the player that also count in the shoe (for display only) */
+  notice?: string;
+}
+
+export interface PlayQ extends Base {
+  kind: "play";
+  dealer: Card;
+  hand: Card[];
+  others: Card[];
+  tc?: number;
+  showTc: boolean;
+  allowed: Action[];
+  answer: Action;
+  explain: string;
+  /** training round with no decision to make: the hand is just dealt out to count */
+  watch?: boolean;
+}
+
+export interface InsuranceQ extends Base {
+  kind: "insurance";
+  dealer: Card;
+  hand: Card[];
+  others: Card[];
+  tc: number;
+  showTc: boolean;
+  answer: boolean;
+  explain: string;
+}
+
+export interface BetQ extends Base {
+  kind: "bet";
+  tc: number;
+  rc?: number;
+  decksLeft?: number;
+  hidden: boolean;
+  options: number[];
+  answer: number;
+  explain: string;
+}
+
+export interface NumberQ extends Base {
+  kind: "number";
+  /** cards flashed before asking (count drill) */
+  flash: Card[];
+  prompt: string;
+  sub?: string;
+  answer: number;
+  /** optional second numeric question (true count) */
+  second?: { prompt: string; sub?: string; answer: number };
+  explain: string;
+}
+
+export type Question = PlayQ | InsuranceQ | BetQ | NumberQ;
+
+export interface HandOutcome {
+  cards: Card[];
+  bet: number;
+  result: number;
+  note: string;
+}
+
+export interface Outcome {
+  dealer: Card[];
+  hands: HandOutcome[];
+  insurance?: number;
+  net: number;
+}
+
+export type Answer = Action | boolean | number | [number, number?];
+
+let qid = 0;
+
+export class Engine {
+  shoe!: Shoe;
+  rc = 0;
+  playsSinceCheck = 0;
+  /** training: next round starts with a bet */
+  private stage: "bet" | "play" = "bet";
+  private pendingNotice?: string;
+
+  constructor(public s: Settings) {
+    this.reset();
+  }
+
+  get rules(): Rules {
+    return rulesOf(this.s);
+  }
+
+  reset() {
+    this.shoe = new Shoe(this.s.decks, this.s.penetration);
+    this.rc = initialCount(this.s.system, this.s.decks);
+    this.playsSinceCheck = 0;
+  }
+
+  update(next: Settings) {
+    const prev = this.s;
+    this.s = next;
+    if (prev.decks !== next.decks || prev.system !== next.system || prev.penetration !== next.penetration) this.reset();
+  }
+
+  /** Training sessions deal every card from one shoe, so the count is real. */
+  get live() {
+    return this.s.sessionType === "training";
+  }
+
+  get training() {
+    return this.s.sessionType === "training";
+  }
+
+  /** Training without count tracking: show the true count so deviations and bets can still be practised. */
+  private get showLiveTc() {
+    return this.training && !this.s.train.count;
+  }
+
+  get balanced() {
+    return SYSTEMS[this.s.system].balanced;
+  }
+
+  decksLeft() {
+    return estimateDecks(this.shoe.remaining, this.s.deckStep);
+  }
+
+  liveTc() {
+    return roundTc(this.rc / this.decksLeft(), this.s.rounding);
+  }
+
+  private see(c: Card) {
+    this.rc += tag(c, this.s.system);
+  }
+
+  private shuffleIfNeeded(extra = 0) {
+    if (this.shoe.needsShuffle(extra)) {
+      this.reset();
+      this.pendingNotice = "Shuffle — count resets";
+    }
+  }
+
+  /** Card of a given value; drawn from the shoe (and counted) in live mode. */
+  private card(v: number): Card {
+    if (!this.live) return cardOfValue(v);
+    let c = this.shoe.takeValue(v);
+    if (!c) {
+      this.reset();
+      this.pendingNotice = "Shuffle — count resets";
+      c = this.shoe.takeValue(v)!;
+    }
+    this.see(c);
+    return c;
+  }
+
+  private randomCard(): Card {
+    if (!this.live) return cardOfValue(pickWeightedValue());
+    return this.dealFromShoe();
+  }
+
+  /** Draw the top card of the shoe and add it to the running count. */
+  private dealFromShoe(): Card {
+    let c = this.shoe.draw();
+    if (!c) {
+      this.reset();
+      this.pendingNotice = "Shuffle — count resets";
+      c = this.shoe.draw()!;
+    }
+    this.see(c);
+    return c;
+  }
+
+  private others(): Card[] {
+    if (!this.live) return [];
+    return Array.from({ length: this.s.otherCards }, () => this.randomCard());
+  }
+
+  private handTypes(): HandType[] {
+    return (Object.keys(this.s.hands) as HandType[]).filter((k) => this.s.hands[k]);
+  }
+
+  /** Why a session can't start with these settings, or null if it can. */
+  startProblem(): string | null {
+    const hands = this.handTypes().length > 0;
+    if (this.training) {
+      const t = this.s.train;
+      if (!t.strategy && !t.deviations && !t.count && !t.bet) return "Pick at least one thing to train.";
+      if ((t.strategy || t.deviations) && !hands) return "Pick a hand type to play.";
+      return null;
+    }
+    switch (this.s.exercise) {
+      case "strategy":
+        return hands ? null : "Pick a hand type.";
+      case "deviations":
+        return this.deviationPool().length ? null : "No deviations match these hands and settings.";
+      case "truecount":
+        return this.balanced ? null : `${SYSTEMS[this.s.system].name} is unbalanced, so there's no true count to convert.`;
+      default:
+        return null;
+    }
+  }
+
+  private deviationPool(): ("ins" | Deviation)[] {
+    const r = this.rules;
+    const h = this.s.hands;
+    const fits = (d: Deviation) => (d.pair ? h.pairs : h.hard);
+    const pool: ("ins" | Deviation)[] = [];
+    if (this.s.i18) pool.push(...I18.filter((d) => (!d.when || d.when(r)) && fits(d)));
+    if (this.s.fab4 && this.s.surrender) pool.push(...FAB4.filter(fits));
+    if (this.s.insurance) pool.push("ins");
+    return pool;
+  }
+
+  next(): Question {
+    this.pendingNotice = undefined;
+    const problem = this.startProblem();
+    if (problem) throw new Error(problem);
+    const q = this.training ? this.nextTraining() : this.nextExercise();
+    q.notice = this.pendingNotice;
+    return q;
+  }
+
+  private nextExercise(): Question {
+    switch (this.s.exercise) {
+      case "flash":
+        return this.countQ();
+      case "truecount":
+        return this.trueCountQ();
+      case "deviations":
+        return this.deviationQ();
+      case "bet":
+        return this.betQ();
+      case "strategy":
+        return this.playQ(pick(this.handTypes()));
+    }
+  }
+
+  /** A table session: optional bet, then the hand, with count checks every few hands. */
+  private nextTraining(): Question {
+    const t = this.s.train;
+    if (t.count && this.s.countCheckEvery > 0 && this.playsSinceCheck >= this.s.countCheckEvery) {
+      this.playsSinceCheck = 0;
+      return this.countCheck();
+    }
+    if (t.bet && this.stage === "bet") {
+      this.stage = "play";
+      this.shuffleIfNeeded(15);
+      return this.betQ();
+    }
+    this.stage = "bet";
+    this.shuffleIfNeeded(15);
+    this.playsSinceCheck++;
+    if (t.deviations && (!t.strategy || Math.random() < 0.35)) return this.deviationQ();
+    if (t.strategy) return this.playQ(pick(this.handTypes()));
+    return this.watchRound();
+  }
+
+  /** Deal a natural round and play it with correct strategy: count practice without decisions. */
+  private watchRound(): PlayQ {
+    const dealer = this.dealFromShoe();
+    const hand = [this.dealFromShoe(), this.dealFromShoe()];
+    const others = this.others();
+    const up = upValue(dealer);
+    const tc = this.s.train.deviations ? this.liveTc() : undefined;
+    const res = correctPlay(hand, up, this.rules, tc, { i18: this.s.i18, fab4: this.s.fab4 && this.s.surrender });
+    return {
+      id: ++qid,
+      kind: "play",
+      category: "count",
+      dealer,
+      hand,
+      others,
+      tc,
+      showTc: false,
+      allowed: allowedActions(hand, this.rules),
+      answer: res.action,
+      explain: this.playExplain(hand, up, res.action),
+      watch: true,
+    };
+  }
+
+  // ---------- Basic strategy ----------
+
+  private handValues(d: "hard" | "soft" | "pairs"): number[] {
+    const trivial = this.s.skipTrivial;
+    if (d === "pairs") {
+      const opts = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].filter((v) => !trivial || v !== 10);
+      const v = pick(opts);
+      return [v, v];
+    }
+    if (d === "soft") {
+      if (this.s.multiCard && Math.random() < 0.3) {
+        // soft hand of 3 cards: A + two small cards totalling 2..8
+        const rest = randInt(4, trivial ? 8 : 9);
+        const a = randInt(2, rest - 2);
+        return [1, a, rest - a];
+      }
+      const other = randInt(2, trivial ? 8 : 9);
+      return Math.random() < 0.5 ? [1, other] : [other, 1];
+    }
+    // hard
+    const [lo, hi] = trivial ? [8, this.s.h17 && this.s.surrender ? 17 : 16] : [5, 19];
+    const t = randInt(lo, hi);
+    if (this.s.multiCard && Math.random() < 0.3 && t >= 7) {
+      for (let i = 0; i < 50; i++) {
+        const a = randInt(2, Math.min(10, t - 4));
+        const b = randInt(2, Math.min(10, t - a - 2));
+        const c = t - a - b;
+        if (c >= 2 && c <= 10) return [a, b, c];
+      }
+    }
+    return twoCardHard(t);
+  }
+
+  private playQ(d: "hard" | "soft" | "pairs"): PlayQ {
+    const vals = this.handValues(d);
+    const dealer = this.card(pickWeightedValue());
+    const hand = vals.map((v) => this.card(v));
+    const others = this.others();
+    const useDev = this.training && this.s.train.deviations;
+    const tc = useDev ? this.liveTc() : undefined;
+    const up = upValue(dealer);
+    const res = correctPlay(hand, up, this.rules, tc, { i18: this.s.i18, fab4: this.s.fab4 && this.s.surrender });
+    return {
+      id: ++qid,
+      kind: "play",
+      category: d,
+      dealer,
+      hand,
+      others,
+      tc,
+      showTc: useDev && this.showLiveTc,
+      allowed: allowedActions(hand, this.rules),
+      answer: res.action,
+      explain: this.playExplain(hand, up, res.action, res.dev ? describeDev(res.dev, res.devIndex!) : undefined, tc),
+    };
+  }
+
+  private playExplain(hand: Card[], up: number, a: Action, dev?: string, tc?: number) {
+    let s = `${handLabel(hand)} vs ${upLabel(up)} → ${ACTION_LABEL[a]}`;
+    if (dev) s += `. ${dev}${tc !== undefined ? ` (TC ${fmtSigned(tc)})` : ""}`;
+    return s;
+  }
+
+  // ---------- Deviations ----------
+
+  private deviationQ(): PlayQ | InsuranceQ {
+    const r = this.rules;
+    const pool = this.deviationPool();
+    if (pool.length === 0) return this.playQ(pick(this.handTypes()) ?? "hard");
+    const dev = pick(pool);
+    const spread = this.s.tcSpread;
+
+    if (dev === "ins") {
+      const dealer = this.card(1);
+      const hand = [this.card(randInt(2, 10)), this.card(randInt(2, 9))];
+      const others = this.others();
+      const tc = this.live ? this.liveTc() : INSURANCE_INDEX + randInt(-spread, spread);
+      const take = tc >= INSURANCE_INDEX;
+      return {
+        id: ++qid,
+        kind: "insurance",
+        category: "insurance",
+        dealer,
+        hand,
+        others,
+        tc,
+        showTc: !this.live || this.showLiveTc,
+        answer: take,
+        explain: `Insurance: take at TC ≥ +${INSURANCE_INDEX} (TC ${fmtSigned(tc)}) → ${take ? "Yes" : "No"}`,
+      };
+    }
+
+    const idx = dev.index(r);
+    const vals = dev.pair ? [10, 10] : twoCardHard(dev.total);
+    const dealer = this.card(dev.up === 11 ? 1 : dev.up);
+    const hand = vals.map((v) => this.card(v));
+    const others = this.others();
+    const tc = this.live ? this.liveTc() : idx + randInt(-spread, spread);
+    const res = correctPlay(hand, dev.up, r, tc, { i18: this.s.i18, fab4: this.s.fab4 && this.s.surrender });
+    return {
+      id: ++qid,
+      kind: "play",
+      category: "deviations",
+      dealer,
+      hand,
+      others,
+      tc,
+      showTc: !this.live || this.showLiveTc,
+      allowed: allowedActions(hand, r),
+      answer: res.action,
+      explain: this.playExplain(hand, dev.up, res.action, res.dev ? describeDev(res.dev, res.devIndex!) : describeDev(dev, idx), tc),
+    };
+  }
+
+  // ---------- Playing hands out (bankroll mode) ----------
+
+  /** Draw a card (from the shoe in live mode, so it is counted) that satisfies pred. */
+  drawCard(pred: (c: Card) => boolean = () => true): Card {
+    if (!this.live) {
+      for (;;) {
+        const c = cardOfValue(pickWeightedValue());
+        if (pred(c)) return c;
+      }
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const cards = this.shoe.cards;
+      for (let i = cards.length - 1; i >= 0; i--) {
+        if (pred(cards[i])) {
+          const c = cards.splice(i, 1)[0];
+          this.see(c);
+          return c;
+        }
+      }
+      this.reset();
+      this.pendingNotice = "Shuffle — count resets";
+    }
+    return cardOfValue(10);
+  }
+
+  /** Auto-play a hand with correct strategy (no splitting / surrender). */
+  private autoPlay(hand: Card[], up: number, canDouble: boolean): { cards: Card[]; doubled: boolean } {
+    const cards = [...hand];
+    let first = true;
+    for (;;) {
+      const { total } = handTotal(cards);
+      if (total >= 21) return { cards, doubled: false };
+      const a = resolve(codeByTotal(cards, up, this.rules), {
+        canDouble: first && canDouble && cards.length === 2 && doubleAllowed(cards, this.rules),
+        canSplit: false,
+        canSurrender: false,
+      });
+      if (a === "S") return { cards, doubled: false };
+      cards.push(this.drawCard());
+      if (a === "D") return { cards, doubled: true };
+      first = false;
+    }
+  }
+
+  private dealerPlay(cards: Card[]) {
+    for (;;) {
+      const { total, soft } = handTotal(cards);
+      if (total > 17 || (total === 17 && !(soft && this.s.h17))) return;
+      cards.push(this.drawCard());
+    }
+  }
+
+  /**
+   * Resolve a play or insurance question with the player's choice.
+   * Amounts are in betting units relative to `units` wagered.
+   */
+  playOut(q: PlayQ | InsuranceQ, choice: Action | boolean | null, units: number): Outcome {
+    const up = upValue(q.dealer);
+    const dealer = [q.dealer];
+    const isBj = (cards: Card[]) => cards.length === 2 && handTotal(cards).total === 21;
+
+    if (q.kind === "insurance") {
+      const hole = this.drawCard();
+      dealer.push(hole);
+      const insured = choice === true;
+      const insurance = insured ? (value(hole) === 10 ? units : -units / 2) : 0;
+      if (isBj(dealer)) {
+        const r = -units;
+        return { dealer, hands: [{ cards: q.hand, bet: units, result: r, note: "Dealer blackjack" }], insurance, net: r + insurance };
+      }
+      const a = correctPlay(q.hand, up, this.rules).action;
+      return this.finishHands(q.hand, a, up, dealer, units, insurance);
+    }
+
+    // With a peek the hole card can't make blackjack; with no hole card (European) anything goes.
+    const hole = this.s.enhc ? this.drawCard() : this.drawCard((c) => !((up === 11 && value(c) === 10) || (up === 10 && value(c) === 1)));
+    dealer.push(hole);
+    if (choice === null) {
+      return { dealer, hands: [{ cards: q.hand, bet: units, result: -units, note: "Too slow" }], net: -units };
+    }
+    return this.finishHands(q.hand, choice as Action, up, dealer, units, 0);
+  }
+
+  private finishHands(hand: Card[], a: Action, up: number, dealer: Card[], units: number, insurance: number): Outcome {
+    if (a === "R") {
+      return { dealer, hands: [{ cards: hand, bet: units, result: -units / 2, note: "Surrendered" }], insurance: insurance || undefined, net: -units / 2 + insurance };
+    }
+    const played: { cards: Card[]; bet: number }[] = [];
+    if (a === "P") {
+      for (const c of hand) {
+        const h = [c, this.drawCard()];
+        if (value(c) === 1) played.push({ cards: h, bet: units });
+        else {
+          const r = this.autoPlay(h, up, this.s.das);
+          played.push({ cards: r.cards, bet: r.doubled ? units * 2 : units });
+        }
+      }
+    } else if (a === "D") {
+      played.push({ cards: [...hand, this.drawCard()], bet: units * 2 });
+    } else if (a === "H") {
+      const r = this.autoPlay([...hand, this.drawCard()], up, false);
+      played.push({ cards: r.cards, bet: units });
+    } else {
+      played.push({ cards: hand, bet: units });
+    }
+
+    if (dealer.length === 2 && handTotal(dealer).total === 21) {
+      // No-hole-card blackjack: every bet on the table is lost, doubles and splits included.
+      const hands = played.map((h) => ({ ...h, result: -h.bet, note: "Dealer blackjack" }));
+      return { dealer, hands, insurance: insurance || undefined, net: hands.reduce((x, h) => x + h.result, 0) + insurance };
+    }
+    if (played.some((h) => handTotal(h.cards).total <= 21)) this.dealerPlay(dealer);
+    const d = handTotal(dealer).total;
+    const hands: HandOutcome[] = played.map((h) => {
+      const t = handTotal(h.cards).total;
+      if (t > 21) return { ...h, result: -h.bet, note: "Bust" };
+      if (d > 21) return { ...h, result: h.bet, note: "Dealer busts" };
+      if (t > d) return { ...h, result: h.bet, note: `${t} beats ${d}` };
+      if (t < d) return { ...h, result: -h.bet, note: `${t} loses to ${d}` };
+      return { ...h, result: 0, note: "Push" };
+    });
+    const net = hands.reduce((x, h) => x + h.result, 0) + insurance;
+    return { dealer, hands, insurance: insurance || undefined, net };
+  }
+
+  // ---------- Betting ----------
+
+  betFor(tc: number) {
+    if (this.s.wongOut && tc < this.s.wongOutBelow) return 0;
+    const i = Math.min(Math.max(tc, 1), 6) - 1;
+    return this.s.ramp[i];
+  }
+
+  betOptions() {
+    const set = new Set(this.s.ramp);
+    if (this.s.wongOut) set.add(0);
+    return [...set].sort((a, b) => a - b);
+  }
+
+  private betQ(): BetQ {
+    let tc: number;
+    let rc: number | undefined;
+    let decksLeft: number | undefined;
+    const hidden = this.training && this.s.train.count;
+    if (this.training) {
+      tc = this.liveTc();
+    } else if (this.s.betShowRc && this.balanced) {
+      const step = this.s.deckStep;
+      const steps = Math.max(1, Math.round(this.s.decks / step));
+      decksLeft = randInt(1, steps) * step;
+      rc = randInt(Math.round(-3 * decksLeft), Math.round(8 * decksLeft));
+      tc = roundTc(rc / decksLeft, this.s.rounding);
+    } else {
+      tc = randInt(-3, 8);
+    }
+    const units = this.betFor(tc);
+    return {
+      id: ++qid,
+      kind: "bet",
+      category: "bet",
+      tc,
+      rc,
+      decksLeft,
+      hidden,
+      options: this.betOptions(),
+      answer: units,
+      explain: `TC ${fmtSigned(tc)} → ${units === 0 ? "Sit out" : `${units} unit${units > 1 ? "s" : ""} ($${units * this.s.unit})`}`,
+    };
+  }
+
+  // ---------- Counting ----------
+
+  private countQ(): NumberQ {
+    const n = this.s.flashCards;
+    const continuous = this.s.countContinuous || this.live;
+    if (continuous) {
+      this.shuffleIfNeeded(n);
+      const flash = Array.from({ length: n }, () => this.dealFromShoe());
+      const askTc = this.s.askTcAfterCount && this.balanced;
+      const dl = this.decksLeft();
+      const tc = roundTc(this.rc / dl, this.s.rounding);
+      return {
+        id: ++qid,
+        kind: "number",
+        category: "count",
+        flash,
+        prompt: "Running count?",
+        answer: this.rc,
+        second: askTc ? { prompt: "True count?", sub: `${decksLeftLabel(dl)}`, answer: tc } : undefined,
+        explain: `Running count ${fmtSigned(this.rc)}${askTc ? `, TC ${fmtSigned(tc)} (${fmtSigned(this.rc)} ÷ ${fmtDecks(dl)})` : ""}`,
+      };
+    }
+    const tmp = new Shoe(1, 1);
+    const flash = Array.from({ length: n }, () => tmp.draw() ?? cardOfValue(randInt(1, 10)));
+    const net = flash.reduce((a, c) => a + tag(c, this.s.system), 0);
+    return {
+      id: ++qid,
+      kind: "number",
+      category: "count",
+      flash,
+      prompt: "Net count of those cards?",
+      answer: net,
+      explain: `Net count ${fmtSigned(net)}`,
+    };
+  }
+
+  private countCheck(): NumberQ {
+    return {
+      id: ++qid,
+      kind: "number",
+      category: "countcheck",
+      flash: [],
+      prompt: "Count check — running count?",
+      sub: `${this.shoe.total - this.shoe.remaining} cards dealt`,
+      answer: this.rc,
+      explain: `Running count ${fmtSigned(this.rc)}`,
+    };
+  }
+
+  private trueCountQ(): NumberQ {
+    const step = this.s.deckStep;
+    const steps = Math.max(1, Math.round(this.s.decks / step));
+    const dl = randInt(1, steps) * step;
+    const rc = randInt(Math.round(-4 * Math.max(dl, 1)), Math.round(7 * Math.max(dl, 1)));
+    const tc = roundTc(rc / dl, this.s.rounding);
+    return {
+      id: ++qid,
+      kind: "number",
+      category: "truecount",
+      flash: [],
+      prompt: `RC ${fmtSigned(rc)} with ${decksLeftLabel(dl)}`,
+      sub: "True count?",
+      answer: tc,
+      explain: `${fmtSigned(rc)} ÷ ${fmtDecks(dl)} = ${(rc / dl).toFixed(2)} → ${fmtSigned(tc)} (${this.s.rounding})`,
+    };
+  }
+}
+
+// ---------- helpers ----------
+
+/** Random card value 1..10 with natural frequencies (tens 4/13). */
+function pickWeightedValue(): number {
+  const r = randInt(0, 12);
+  return r >= 9 ? 10 : r + 1;
+}
+
+export function twoCardHard(t: number): number[] {
+  const opts: [number, number][] = [];
+  for (let a = 2; a <= 10; a++) {
+    const b = t - a;
+    if (b >= 2 && b <= 10 && a !== b) opts.push([a, b]);
+  }
+  if (!opts.length) return [t - 2, 2];
+  return pick(opts);
+}
+
+function allowedActions(hand: Card[], r: Rules): Action[] {
+  const a = allowedFor(hand, r);
+  const out: Action[] = ["H", "S"];
+  if (a.canDouble) out.push("D");
+  if (a.canSplit) out.push("P");
+  if (a.canSurrender) out.push("R");
+  return out;
+}
+
+export function fmtSigned(n: number) {
+  const s = Number.isInteger(n) ? String(n) : n.toFixed(1);
+  return n > 0 ? `+${s}` : s;
+}
+
+export function decksLeftLabel(d: number) {
+  return `${fmtDecks(d)} deck${d === 1 ? "" : "s"} left`;
+}
+
+export function fmtDecks(d: number) {
+  return Number.isInteger(d) ? String(d) : d.toFixed(2).replace(/0$/, "");
+}
+
+export function checkAnswer(q: Question, a: Answer): boolean {
+  switch (q.kind) {
+    case "play":
+      return a === q.answer;
+    case "insurance":
+      return a === q.answer;
+    case "bet":
+      return a === q.answer;
+    case "number": {
+      const [x, y] = Array.isArray(a) ? a : [a as number, undefined];
+      const ok1 = Math.abs(x - q.answer) < 1e-6;
+      const ok2 = !q.second || (y !== undefined && Math.abs(y - q.second.answer) < 1e-6);
+      return ok1 && ok2;
+    }
+  }
+}
+

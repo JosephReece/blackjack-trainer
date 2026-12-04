@@ -1,36 +1,51 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Joe's Blackjack Trainer
 
-## Getting Started
+A desktop app for practising blackjack basic strategy, card counting, deviations and bet spreads. Built with [Tauri 2](https://tauri.app), [Next.js](https://nextjs.org) (static export) and Tailwind CSS.
 
-First, run the development server:
+## Features
+
+**Training**: play real hands dealt from one shoe and pick what to practise:
+- Basic strategy (hard, soft and pair hands)
+- Deviations (Illustrious 18, Fab 4 surrenders, insurance)
+- Count tracking, with periodic running-count checks
+- Bet spread, betting each hand from your ramp
+
+**Drills**: one quick exercise per session: card flash (running count), true count conversion, deviations, bet spread, or strategy flashcards.
+
+**Also**
+- Strategy charts in the style of a printed card, with EV and a true-count selector that highlights deviations
+- House-rule presets for UK casinos, plus full rule settings (decks, S17/H17, DAS, surrender, no hole card, doubling restrictions)
+- Counting systems: Hi-Lo, KO, Hi-Opt I and II, Omega II, Zen, Red 7, Wong Halves
+- Points or bankroll scoring, session and per-decision timers
+- Session history, a stats page and per-session reviews that value each mistake in EV lost
+- Card styles, felt colours, card animations and synthesised sound effects
+
+Settings and history are stored locally on your machine.
+
+## Development
+
+Requirements: Node.js 20+ and a Rust toolchain ([rustup](https://rustup.rs)).
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run app:dev      # desktop window with hot reload
+npm run dev          # browser only, http://localhost:3000
+npm run app:build    # release bundle in src-tauri/target/release/bundle/
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Keyboard
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+| Key | Action |
+| --- | --- |
+| `H` `S` `D` `P` `R` | Hit, stand, double, split, surrender |
+| `Y` / `N` | Take or decline insurance |
+| `1`–`9` | Choose a bet |
+| `Enter` | Start, or submit a count |
+| `Space` | Next hand |
+| `C` | Strategy charts |
+| `M` | Mute or unmute |
+| `Esc` | Pause, or close a panel |
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Notes
 
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Strategy charts are multi-deck; EV figures come from an infinite-deck model. Deviation indices are Hi-Lo values. House-rule presets reflect typical published rules and vary between casinos, so check the table's rule card.

@@ -1,0 +1,1453 @@
+"use client";
+
+import { ReactNode, RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Answer, Category, Engine, InsuranceQ, Outcome, PlayQ, Question, checkAnswer, decksLeftLabel, fmtSigned } from "@/lib/engine";
+import { SoundName, sfx } from "@/lib/sound";
+import { SYSTEMS } from "@/lib/counting";
+import {
+  CATEGORY_LABEL,
+  EXERCISES,
+  HAND_TYPES,
+  TRAIN_ASPECTS,
+  PRESETS,
+  SessionRecord,
+  Settings,
+  matchPreset,
+  ruleTags,
+  clearHistory,
+  loadHistory,
+  loadSettings,
+  saveHistory,
+  saveSettings,
+  DEFAULT_SETTINGS,
+} from "@/lib/settings";
+import { ACTION_LABEL, Action } from "@/lib/strategy";
+import { Card, handTotal } from "@/lib/cards";
+import {
+  BarChart3,
+  Check,
+  CornerDownLeft,
+  Flag,
+  Pause,
+  Play,
+  RotateCcw,
+  Settings as SettingsIcon,
+  TableProperties,
+  Timer,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
+import { ACTION_ACCENT, feltVars } from "@/lib/palette";
+import { MistakeRecord, assessMistake, fmtUnits } from "@/lib/review";
+import { StatsView } from "./StatsView";
+import { ChartsPanel } from "./ChartsPanel";
+import { CardLookContext, PlayingCard } from "./PlayingCard";
+import { SettingsPanel } from "./SettingsPanel";
+import { Chip, Segmented } from "./controls";
+
+type Status = "home" | "running" | "paused" | "done" | "stats";
+type Phase = "flash" | "answer" | "feedback";
+
+interface Stats {
+  score: number;
+  /** bankroll mode: dollars */
+  bank: number;
+  /** bankroll mode: current wager in units */
+  units: number;
+  correct: number;
+  total: number;
+  streak: number;
+  bestStreak: number;
+  byCat: Partial<Record<Category, { c: number; t: number }>>;
+  mistakes: MistakeRecord[];
+  times: number[];
+  /** EV given up on wrong decisions, in units */
+  evLost: number;
+  /** play / insurance decisions */
+  decisions: number;
+}
+
+const emptyStats = (bank = 0): Stats => ({ score: 0, bank, units: 1, correct: 0, total: 0, streak: 0, bestStreak: 0, byCat: {}, mistakes: [], times: [], evLost: 0, decisions: 0 });
+
+const CAT_LABEL = CATEGORY_LABEL as Record<Category, string>;
+
+const fmtMoney = (n: number, signed = false) => {
+  const v = `$${Math.abs(Math.round(n)).toLocaleString()}`;
+  if (!signed) return n < 0 ? `−${v}` : v;
+  return n > 0 ? `+${v}` : n < 0 ? `−${v}` : "$0";
+};
+
+/** Gap between cards being dealt, and how long each card takes to land. */
+const STAGGER = { off: 0, fast: 90, normal: 170 } as const;
+const DEAL_MS = { off: 0, fast: 180, normal: 320 } as const;
+
+const ACTION_KEYS: Record<Action, string> = { H: "H", S: "S", D: "D", P: "P", R: "R" };
+
+const fmtTime = (ms: number) => {
+  const t = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+};
+
+function handValueLabel(cards: Card[]) {
+  const { total, soft } = handTotal(cards);
+  if (total > 21) return `Bust (${total})`;
+  return soft && total < 21 ? `soft ${total}` : String(total);
+}
+
+function answerLabel(q: Question, a: Answer | null): string {
+  if (a === null) return "No answer";
+  if (q.kind === "play") return ACTION_LABEL[a as Action];
+  if (q.kind === "insurance") return a ? "Insure" : "No insurance";
+  if (q.kind === "bet") return a === 0 ? "Sit out" : `${a} units`;
+  const [x, y] = Array.isArray(a) ? a : [a as number];
+  return y === undefined ? fmtSigned(x) : `${fmtSigned(x)} / TC ${fmtSigned(y)}`;
+}
+
+function correctLabel(q: Question): string {
+  if (q.kind === "play") return ACTION_LABEL[q.answer];
+  if (q.kind === "insurance") return q.answer ? "Insure" : "No insurance";
+  if (q.kind === "bet") return q.answer === 0 ? "Sit out" : `${q.answer} units`;
+  return q.second ? `${fmtSigned(q.answer)} / TC ${fmtSigned(q.second.answer)}` : fmtSigned(q.answer);
+}
+
+export default function Trainer() {
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [loaded, setLoaded] = useState(false);
+  const [history, setHistory] = useState<SessionRecord[]>([]);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showCharts, setShowCharts] = useState(false);
+
+  const [status, setStatus] = useState<Status>("home");
+  const [phase, setPhase] = useState<Phase>("answer");
+  const [q, setQ] = useState<Question | null>(null);
+  const [stats, setStats] = useState<Stats>(emptyStats);
+  const [feedback, setFeedback] = useState<{
+    ok: boolean;
+    given: string;
+    timeout: boolean;
+    points: number;
+    money?: number;
+    outcome?: Outcome;
+    /** a dealt-out round with no decision (count-only training) */
+    watch?: boolean;
+  } | null>(
+    null,
+  );
+  const [flashIdx, setFlashIdx] = useState(0);
+  const [inputs, setInputs] = useState<[string, string]>(["", ""]);
+  const [elapsed, setElapsed] = useState(0);
+  const [decisionLeft, setDecisionLeft] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [statsInitial, setStatsInitial] = useState<number | undefined>(undefined);
+  const [lastSession, setLastSession] = useState<number | undefined>(undefined);
+
+  const engine = useRef<Engine | null>(null);
+  const sessionStart = useRef(0);
+  const qStart = useRef(0);
+  const pausedAt = useRef(0);
+  const endAt = useRef(0);
+  const advanceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const input1 = useRef<HTMLInputElement>(null);
+  const input2 = useRef<HTMLInputElement>(null);
+  const nextQuestionRef = useRef<() => void>(() => {});
+  const watchRef = useRef<(q: Question) => void>(() => {});
+  const statsRef = useRef(stats);
+  const tickRef = useRef<() => void>(() => {});
+
+  // ---- persistence ----
+  // Loaded after mount so the static export hydrates cleanly.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setSettings(loadSettings());
+    setHistory(loadHistory());
+    setLoaded(true);
+  }, []);
+  useEffect(() => {
+    if (loaded) saveSettings(settings);
+    engine.current?.update(settings);
+    sfx.configure(settings.sound, settings.volume);
+  }, [settings, loaded]);
+
+  const s = settings;
+  const bankroll = s.scoreMode === "bankroll";
+  const practised = useMemo(() => {
+    const hands = HAND_TYPES.filter((h) => s.hands[h.id]).map((h) => h.label);
+    if (s.sessionType === "training") {
+      const aspects = TRAIN_ASPECTS.filter((a) => s.train[a.id]);
+      const usesHands = aspects.some((a) => a.usesHands);
+      return ["Training", ...aspects.map((a) => a.label), ...(usesHands ? hands : [])];
+    }
+    const ex = EXERCISES.find((e) => e.id === s.exercise)!;
+    return [ex.label, ...(ex.usesHands ? hands : [])];
+  }, [s.sessionType, s.train, s.exercise, s.hands]);
+  const startProblem = useMemo(() => new Engine(s).startProblem(), [s]);
+  const canStart = startProblem === null;
+
+  // ---- clock ----
+  useEffect(() => {
+    if (status !== "running") return;
+    const id = setInterval(() => tickRef.current(), 100);
+    return () => clearInterval(id);
+  }, [status]);
+
+  const clearAdvance = () => {
+    if (advanceTimer.current) clearTimeout(advanceTimer.current);
+    advanceTimer.current = null;
+  };
+
+  const sessionLimitMs = s.sessionMode === "timed" ? s.sessionMinutes * 60_000 : 0;
+
+  const finish = useCallback(() => {
+    clearAdvance();
+    const st = statsRef.current;
+    const end = performance.now();
+    endAt.current = status === "paused" ? pausedAt.current : end;
+    setElapsed(endAt.current - sessionStart.current);
+    setStatus("done");
+    setLastSession(undefined);
+    if (st.total > 0) {
+      const date = Date.now();
+      setLastSession(date);
+      const rec: SessionRecord = {
+        date,
+        score: st.score,
+        correct: st.correct,
+        total: st.total,
+        durationMs: endAt.current - sessionStart.current,
+        drills: practised,
+        mode: settings.scoreMode,
+        net: settings.scoreMode === "bankroll" ? st.bank - settings.bankroll : undefined,
+        byCat: st.byCat,
+        mistakes: st.mistakes,
+        evLost: st.evLost,
+        decisions: st.decisions,
+        avgMs: st.times.length ? st.times.reduce((x, y) => x + y, 0) / st.times.length : undefined,
+        unit: settings.unit,
+      };
+      setHistory((h) => {
+        const next = [rec, ...h];
+        saveHistory(next);
+        return next;
+      });
+    }
+  }, [practised, settings.scoreMode, settings.bankroll, settings.unit, status]);
+
+  const nextQuestion = useCallback(() => {
+    clearAdvance();
+    const e = engine.current!;
+    try {
+      const nq = e.next();
+      if (nq.notice) sfx.play("shuffle");
+      setQ(nq);
+      setFeedback(null);
+      setInputs(["", ""]);
+      if (nq.kind === "play" && nq.watch) {
+        watchRef.current(nq);
+      } else if (nq.kind === "number" && nq.flash.length) {
+        setFlashIdx(0);
+        setPhase("flash");
+      } else {
+        setPhase("answer");
+        qStart.current = performance.now();
+      }
+    } catch (err) {
+      setError(String((err as Error).message));
+      setStatus("home");
+    }
+  }, []);
+
+  const start = useCallback(() => {
+    if (!canStart) {
+      setError(startProblem);
+      return;
+    }
+    setError(null);
+    engine.current = new Engine(settings);
+    setStats(emptyStats(settings.bankroll));
+    const t = performance.now();
+    sessionStart.current = t;
+    setElapsed(0);
+    setDecisionLeft(null);
+    setStatus("running");
+    nextQuestion();
+  }, [canStart, startProblem, settings, nextQuestion]);
+
+  const pause = useCallback(() => {
+    if (status !== "running") return;
+    clearAdvance();
+    pausedAt.current = performance.now();
+    setStatus("paused");
+  }, [status]);
+
+  const resume = useCallback(() => {
+    if (status !== "paused") return;
+    const d = performance.now() - pausedAt.current;
+    sessionStart.current += d;
+    qStart.current += d;
+    setStatus("running");
+    if (phase === "feedback") nextQuestionRef.current();
+  }, [status, phase]);
+
+  const advance = useCallback(() => {
+    const st = statsRef.current;
+    if ((s.sessionMode === "questions" && st.total >= s.sessionQuestions) || (bankroll && st.bank <= 0)) finish();
+    else nextQuestion();
+  }, [s.sessionMode, s.sessionQuestions, bankroll, finish, nextQuestion]);
+
+  useEffect(() => {
+    nextQuestionRef.current = advance;
+    statsRef.current = stats;
+    // Count-only training: deal the round out with correct play, then move on.
+    watchRef.current = (wq) => {
+      if (wq.kind !== "play") return;
+      const prev = statsRef.current;
+      const outcome = engine.current!.playOut(wq, wq.answer, prev.units > 0 ? prev.units : 1);
+      const money = bankroll ? (prev.units > 0 ? outcome.net * s.unit : 0) : undefined;
+      if (money) {
+        const next = { ...prev, bank: prev.bank + money };
+        statsRef.current = next;
+        setStats(next);
+      }
+      setFeedback({ ok: true, given: "", timeout: false, points: 0, money, outcome, watch: true });
+      setPhase("feedback");
+      advanceTimer.current = setTimeout(advance, Math.max(1500, s.autoAdvanceMs * 2));
+    };
+  });
+
+  const submit = useCallback(
+    (a: Answer | null) => {
+      if (!q || phase !== "answer" || status !== "running") return;
+      const rt = performance.now() - qStart.current;
+      const ok = a !== null && checkAnswer(q, a);
+      const prev = statsRef.current;
+      const bonus = Math.round(50 * Math.min(1, Math.max(0, 1 - (rt - 800) / 4200)));
+      const points = ok ? Math.round((100 + bonus) * (1 + Math.min(prev.streak, 10) * 0.1)) : 0;
+      const cat = prev.byCat[q.category] ?? { c: 0, t: 0 };
+      const streak = ok ? prev.streak + 1 : 0;
+
+      // Training (and bankroll) hands are played out so you see the result and the cards count.
+      // Bankroll mode also settles them for money; bet answers set the next wager.
+      let money: number | undefined;
+      let outcome: Outcome | undefined;
+      let units = prev.units;
+      if (q.kind === "bet" && a !== null) units = a as number;
+      if ((q.kind === "play" || q.kind === "insurance") && (bankroll || s.sessionType === "training")) {
+        outcome = engine.current!.playOut(q, a as Action | boolean | null, prev.units > 0 ? prev.units : 1);
+        if (bankroll) money = prev.units > 0 ? outcome.net * s.unit : 0;
+      } else if (bankroll) {
+        money = q.kind === "number" && !ok ? -s.unit : 0;
+      }
+
+      const mistake = ok ? undefined : assessMistake(q, a, answerLabel(q, a), correctLabel(q), rt, s);
+
+      const next: Stats = {
+        score: prev.score + points,
+        bank: prev.bank + (money ?? 0),
+        units,
+        correct: prev.correct + (ok ? 1 : 0),
+        total: prev.total + 1,
+        streak,
+        bestStreak: Math.max(prev.bestStreak, streak),
+        byCat: { ...prev.byCat, [q.category]: { c: cat.c + (ok ? 1 : 0), t: cat.t + 1 } },
+        mistakes: ok ? prev.mistakes : [...prev.mistakes, mistake!],
+        times: [...prev.times, rt],
+        evLost: prev.evLost + (mistake?.evLoss ?? 0),
+        decisions: prev.decisions + (q.kind === "play" || q.kind === "insurance" ? 1 : 0),
+      };
+      statsRef.current = next;
+      setStats(next);
+      setFeedback({ ok, given: answerLabel(q, a), timeout: a === null, points, money, outcome });
+      if (q.kind === "bet" && a !== null && a !== 0) sfx.play("chips");
+      sfx.play(ok ? "correct" : "wrong", q.kind === "bet" ? 120 : 0);
+      setPhase("feedback");
+
+      const base = outcome ? Math.max(1600, s.autoAdvanceMs) : s.autoAdvanceMs;
+      const delay = ok ? base : s.pauseOnMistake ? -1 : Math.max(1500, base);
+      if (delay >= 0) advanceTimer.current = setTimeout(advance, delay);
+    },
+    [q, phase, status, s, bankroll, advance],
+  );
+
+  // ---- flash sequence for count drills ----
+  useEffect(() => {
+    if (status !== "running" || phase !== "flash" || !q || q.kind !== "number") return;
+    const id = setTimeout(() => {
+      if (flashIdx + s.flashGroup >= q.flash.length) {
+        setPhase("answer");
+        qStart.current = performance.now();
+      } else setFlashIdx(flashIdx + s.flashGroup);
+    }, s.flashSpeed);
+    return () => clearTimeout(id);
+  }, [status, phase, flashIdx, q, s.flashGroup, s.flashSpeed]);
+
+  // ---- decision limit & session limit ----
+  useEffect(() => {
+    tickRef.current = () => {
+      const t = performance.now();
+      const el = t - sessionStart.current;
+      setElapsed(el);
+      if (sessionLimitMs && el >= sessionLimitMs) {
+        finish();
+        return;
+      }
+      if (s.decisionLimit > 0 && phase === "answer") {
+        const left = s.decisionLimit * 1000 - (t - qStart.current);
+        setDecisionLeft(left);
+        if (left <= 0) submit(null);
+      } else setDecisionLeft(null);
+    };
+  });
+
+  // focus numeric input
+  useEffect(() => {
+    if (phase === "answer" && q?.kind === "number") input1.current?.focus();
+  }, [phase, q]);
+
+  const submitNumbers = () => {
+    if (!q || q.kind !== "number") return;
+    const x = parseFloat(inputs[0]);
+    if (Number.isNaN(x)) return input1.current?.focus();
+    if (q.second) {
+      const y = parseFloat(inputs[1]);
+      if (Number.isNaN(y)) return input2.current?.focus();
+      submit([x, y]);
+    } else submit(x);
+  };
+
+  const resetSession = () => {
+    clearAdvance();
+    setShowSettings(false);
+    start();
+  };
+
+  // ---- keyboard ----
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement;
+      const typing = target.tagName === "INPUT" || target.tagName === "SELECT";
+      if (e.key === "Escape" && status === "stats" && !showSettings && !showCharts) {
+        setStatus("home");
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (showSettings || showCharts) {
+          setShowSettings(false);
+          setShowCharts(false);
+          resume();
+        }
+        else if (status === "running") pause();
+        else if (status === "paused") resume();
+        return;
+      }
+      if (showSettings) return;
+      if (!typing && (e.key === "m" || e.key === "M")) {
+        e.preventDefault();
+        setSettings((x) => ({ ...x, sound: !x.sound }));
+        return;
+      }
+      if (target.tagName !== "SELECT" && (e.key === "c" || e.key === "C")) {
+        e.preventDefault();
+        if (showCharts) {
+          setShowCharts(false);
+          resume();
+        } else {
+          pause();
+          setShowCharts(true);
+        }
+        return;
+      }
+      if (showCharts) return;
+      if (status === "home" || status === "done") {
+        if (e.key === "Enter" && !typing) start();
+        return;
+      }
+      if (status === "paused") {
+        if (e.key === " " || e.key === "Enter") {
+          e.preventDefault();
+          resume();
+        }
+        return;
+      }
+      if (!q) return;
+      if (phase === "feedback") {
+        if (e.key === " " || e.key === "Enter") {
+          e.preventDefault();
+          advance();
+        }
+        return;
+      }
+      if (phase !== "answer" || typing) return;
+      const k = e.key.toUpperCase();
+      if (q.kind === "play") {
+        const a = (Object.keys(ACTION_KEYS) as Action[]).find((x) => ACTION_KEYS[x] === k);
+        if (a && q.allowed.includes(a)) submit(a);
+      } else if (q.kind === "insurance") {
+        if (k === "Y" || k === "I") submit(true);
+        if (k === "N") submit(false);
+      } else if (q.kind === "bet") {
+        const n = Number(e.key);
+        if (n >= 1 && n <= q.options.length) submit(q.options[n - 1]);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [status, phase, q, showSettings, showCharts, pause, resume, start, advance, submit]);
+
+  const best = useMemo(() => history.reduce((m, h) => (h.mode === "bankroll" ? m : Math.max(m, h.score)), 0), [history]);
+  const accuracy = stats.total ? Math.round((stats.correct / stats.total) * 100) : 0;
+
+  const look = { fourColor: s.fourColor, back: s.cardBack, pattern: s.backPattern, face: s.cardFace };
+
+  if (!loaded) return <main className="min-h-screen bg-felt" />;
+
+  return (
+    <CardLookContext.Provider value={look}>
+    <main
+      className="relative flex min-h-screen flex-col bg-felt text-white"
+      data-motion={s.animations === "off" ? "off" : "on"}
+      style={{ ...feltVars(s.felt), "--deal-ms": `${DEAL_MS[s.animations]}ms` } as React.CSSProperties}
+    >
+      {status === "home" && (
+        <Home
+          s={s}
+          setSettings={setSettings}
+          canStart={canStart}
+          problem={startProblem}
+          onStart={start}
+          onSettings={() => setShowSettings(true)}
+          onCharts={() => setShowCharts(true)}
+          onStats={() => {
+            setStatsInitial(undefined);
+            setStatus("stats");
+          }}
+          history={history}
+          best={best}
+          error={error}
+        />
+      )}
+
+      {(status === "running" || status === "paused") && q && (
+        <>
+          <Hud
+            s={s}
+            stats={stats}
+            accuracy={accuracy}
+            elapsed={elapsed}
+            sessionLimitMs={sessionLimitMs}
+            paused={status === "paused"}
+            onPause={() => (status === "paused" ? resume() : pause())}
+            onReset={resetSession}
+            onEnd={finish}
+            onSettings={() => {
+              pause();
+              setShowSettings(true);
+            }}
+            onCharts={() => {
+              pause();
+              setShowCharts(true);
+            }}
+            onToggleSound={() => setSettings({ ...s, sound: !s.sound })}
+          />
+          {decisionLeft !== null && phase === "answer" && (
+            <div className="absolute left-0 top-0 h-0.5 bg-emerald-300/70 transition-[width] duration-100 ease-linear" style={{ width: `${Math.max(0, (decisionLeft / (s.decisionLimit * 1000)) * 100)}%` }} />
+          )}
+
+          <div className="flex flex-1 flex-col items-center justify-center gap-8 px-6 pb-10">
+            {status === "paused" ? (
+              <button onClick={resume} className="text-center">
+                <div className="text-2xl font-light text-white/80">Paused</div>
+                <div className="mt-2 text-sm text-white/40">Space to resume</div>
+              </button>
+            ) : (
+              <QuestionView
+                key={q.id}
+                q={q}
+                s={s}
+                stagger={STAGGER[s.animations]}
+                phase={phase}
+                flashIdx={flashIdx}
+                inputs={inputs}
+                setInputs={setInputs}
+                input1={input1}
+                input2={input2}
+                onAnswer={submit}
+                onSubmitNumbers={submitNumbers}
+                outcome={phase === "feedback" ? feedback?.outcome : undefined}
+              />
+            )}
+
+            <div className="h-16 text-center">
+              {feedback && status === "running" && feedback.watch && bankroll && feedback.money !== undefined && (
+                <div className={`text-sm font-medium tabular-nums ${feedback.money > 0 ? "text-emerald-300" : feedback.money < 0 ? "text-rose-300" : "text-white/50"}`}>
+                  {fmtMoney(feedback.money, true)}
+                </div>
+              )}
+              {feedback && status === "running" && !feedback.watch && (
+                <div className="animate-in">
+                  <div
+                    className={`flex items-center justify-center gap-1.5 text-sm font-medium ${feedback.ok ? "text-emerald-300" : "text-rose-300"}`}
+                  >
+                    {feedback.ok ? <Check size={16} strokeWidth={3} /> : feedback.timeout ? <Timer size={16} /> : <X size={16} strokeWidth={3} />}
+                    {feedback.ok ? (bankroll ? "" : `+${feedback.points}`) : feedback.timeout ? `Time's up, ${correctLabel(q)}` : correctLabel(q)}
+                    {bankroll && feedback.money !== undefined && (feedback.money !== 0 || feedback.outcome) && (
+                      <span className={`ml-3 tabular-nums ${feedback.money > 0 ? "text-emerald-300" : feedback.money < 0 ? "text-rose-300" : "text-white/50"}`}>
+                        {fmtMoney(feedback.money, true)}
+                      </span>
+                    )}
+                    {bankroll && q.kind === "bet" && feedback.given !== "No answer" && (
+                      <span className="ml-3 text-white/50">Wager {fmtMoney(stats.units * s.unit)}</span>
+                    )}
+                  </div>
+                  {s.showExplanations && (!feedback.ok || s.autoAdvanceMs >= 800) && <div className="mt-1 text-xs text-white/50">{q.explain}</div>}
+                  {!feedback.ok && s.pauseOnMistake && (
+                    <button onClick={advance} className="mt-2 text-xs text-white/40 hover:text-white/80">
+                      Next <kbd className="ml-1 rounded bg-white/10 px-1">Space</kbd>
+                    </button>
+                  )}
+                </div>
+              )}
+              {q.notice && phase !== "feedback" && <div className="text-xs uppercase tracking-widest text-amber-300/80">{q.notice}</div>}
+            </div>
+          </div>
+        </>
+      )}
+
+      {status === "stats" && (
+        <StatsView
+          history={history}
+          initial={statsInitial}
+          onBack={() => setStatus("home")}
+          onDelete={(date) => {
+            const next = history.filter((h) => h.date !== date);
+            saveHistory(next);
+            setHistory(next);
+          }}
+        />
+      )}
+
+      {status === "done" && (
+        <Summary
+          onReview={
+            lastSession !== undefined
+              ? () => {
+                  setStatsInitial(lastSession);
+                  setStatus("stats");
+                }
+              : undefined
+          }
+          s={s}
+          stats={stats}
+          accuracy={accuracy}
+          durationMs={elapsed}
+          best={best}
+          onAgain={start}
+          onHome={() => setStatus("home")}
+        />
+      )}
+
+      {showCharts && (
+        <ChartsPanel
+          s={s}
+          q={status === "running" || status === "paused" ? q : null}
+          onClose={() => {
+            setShowCharts(false);
+            resume();
+          }}
+        />
+      )}
+
+      {showSettings && (
+        <SettingsPanel
+          settings={s}
+          onChange={setSettings}
+          onClose={() => {
+            setShowSettings(false);
+            resume();
+          }}
+          onResetSession={resetSession}
+          onClearHistory={() => {
+            clearHistory();
+            setHistory([]);
+          }}
+          inSession={status === "running" || status === "paused"}
+        />
+      )}
+    </main>
+    </CardLookContext.Provider>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+function IconButton({ onClick, title, children }: { onClick: () => void; title: string; children: ReactNode }) {
+  return (
+    <button onClick={onClick} title={title} className="flex h-8 w-8 items-center justify-center rounded-md text-white/40 hover:bg-white/10 hover:text-white">
+      {children}
+    </button>
+  );
+}
+
+function Hud({
+  s,
+  stats,
+  accuracy,
+  elapsed,
+  sessionLimitMs,
+  paused,
+  onPause,
+  onReset,
+  onEnd,
+  onSettings,
+  onCharts,
+  onToggleSound,
+}: {
+  s: Settings;
+  stats: Stats;
+  accuracy: number;
+  elapsed: number;
+  sessionLimitMs: number;
+  paused: boolean;
+  onPause: () => void;
+  onReset: () => void;
+  onEnd: () => void;
+  onSettings: () => void;
+  onCharts: () => void;
+  onToggleSound: () => void;
+}) {
+  const clock = sessionLimitMs ? fmtTime(sessionLimitMs - elapsed) : fmtTime(elapsed);
+  return (
+    <header className="flex items-center justify-between px-5 py-3 text-sm">
+      <div className={`flex items-baseline gap-5 tabular-nums transition-opacity ${s.zenHud ? "opacity-0 hover:opacity-100" : "opacity-70"}`}>
+        {s.scoreMode === "bankroll" ? (
+          <>
+            <span className={`font-medium ${stats.bank < s.bankroll ? "text-rose-200" : "text-white"}`}>{fmtMoney(stats.bank)}</span>
+            <span className="text-white/50">{stats.units === 0 ? "sitting out" : `bet ${fmtMoney(stats.units * s.unit)}`}</span>
+          </>
+        ) : (
+          <span className="font-medium text-white">{stats.score.toLocaleString()}</span>
+        )}
+        <span className="text-white/50">
+          {stats.correct}/{stats.total}
+        </span>
+        <span className="text-white/50">{accuracy}%</span>
+        {stats.streak > 1 && <span className="text-emerald-300/80">{stats.streak} streak</span>}
+      </div>
+      <div className="flex items-center gap-3">
+        {s.showClock && <span className="tabular-nums text-white/50">{clock}</span>}
+        {s.sessionMode === "questions" && (
+          <span className="tabular-nums text-white/40">
+            {stats.total}/{s.sessionQuestions}
+          </span>
+        )}
+        <div className="flex items-center">
+          <IconButton onClick={onPause} title={paused ? "Resume (Esc)" : "Pause (Esc)"}>
+            {paused ? <Play size={16} /> : <Pause size={16} />}
+          </IconButton>
+          <IconButton onClick={onCharts} title="Charts (C)">
+            <TableProperties size={16} />
+          </IconButton>
+          <IconButton onClick={onToggleSound} title={s.sound ? "Mute (M)" : "Unmute (M)"}>
+            {s.sound ? <Volume2 size={16} /> : <VolumeX size={16} />}
+          </IconButton>
+          <IconButton onClick={onReset} title="Reset session">
+            <RotateCcw size={16} />
+          </IconButton>
+          <IconButton onClick={onEnd} title="Finish session">
+            <Flag size={16} />
+          </IconButton>
+          <IconButton onClick={onSettings} title="Settings">
+            <SettingsIcon size={16} />
+          </IconButton>
+        </div>
+      </div>
+    </header>
+  );
+}
+
+function TcBadge({ tc, rc, decks }: { tc?: number; rc?: number; decks?: number }) {
+  return (
+    <div className="rounded-full border border-white/15 bg-black/20 px-4 py-1 text-sm tabular-nums text-white/80">
+      {rc !== undefined && decks !== undefined ? (
+        <>
+          RC {fmtSigned(rc)} <span className="ml-3 text-white/55">{decksLeftLabel(decks)}</span>
+        </>
+      ) : (
+        <>TC {fmtSigned(tc ?? 0)}</>
+      )}
+    </div>
+  );
+}
+
+function ActionButton({
+  label,
+  sub,
+  k,
+  hint,
+  onClick,
+  accent,
+}: {
+  label: string;
+  sub?: string;
+  k?: string;
+  hint: boolean;
+  onClick: () => void;
+  /** colour class for the small marker above the label */
+  accent?: string;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className="group flex min-w-24 flex-col items-center rounded-xl border border-white/15 bg-black/20 px-4 py-2.5 text-sm font-medium text-white/90 transition-colors hover:border-white/30 hover:bg-black/30 hover:text-white"
+    >
+      {accent && <span className={`mb-1.5 h-1 w-5 rounded-full opacity-80 group-hover:opacity-100 ${accent}`} />}
+      <span>{label}</span>
+      {sub && <span className="text-[11px] font-normal opacity-70">{sub}</span>}
+      {hint && k && (
+        <kbd className="mt-1 rounded bg-black/25 px-1.5 font-sans text-[10px] font-normal opacity-70 group-hover:opacity-100">{k}</kbd>
+      )}
+    </button>
+  );
+}
+
+/** One card's entrance: an animation class and when it starts. */
+type Anim = { cls: string; delay: number } | null;
+
+interface Timeline {
+  dealer: Anim[];
+  hands: Anim[][];
+  others: Anim[];
+  sounds: { name: SoundName; delay: number }[];
+}
+
+/**
+ * Deal order for a hand, shared by the animations and the sounds.
+ * Before the decision: player, dealer up, player, hole card. After it (the outcome):
+ * flip the hole card, then the player's draws, then the dealer's draws.
+ * `full` deals the whole round from scratch (rounds you only watch).
+ */
+function dealTimeline(q: PlayQ | InsuranceQ, outcome: Outcome | undefined, full: boolean, stagger: number): Timeline {
+  let step = 0;
+  const sounds: Timeline["sounds"] = [];
+  const at = (name: SoundName, cls: string): Anim => {
+    const delay = step++ * stagger;
+    sounds.push({ name, delay });
+    return { cls, delay };
+  };
+  const t: Timeline = { dealer: [], hands: [], others: [], sounds };
+  const handCards = outcome ? outcome.hands.map((h) => h.cards.length) : [q.hand.length];
+  t.hands = handCards.map((n) => Array<Anim>(n).fill(null));
+
+  if (!outcome || full) {
+    const first = t.hands[0];
+    first[0] = at("card", "anim-deal");
+    t.dealer[0] = at("card", "anim-deal");
+    if (q.hand.length > 1 && (!outcome || outcome.hands.length === 1)) first[1] = at("card", "anim-deal");
+    if (!outcome) t.dealer[1] = at("card", "anim-deal");
+    for (let i = 2; i < q.hand.length; i++) first[i] = at("card", "anim-deal");
+    t.others = q.others.map(() => at("card", "anim-deal"));
+  }
+  if (outcome) {
+    t.dealer[1] = at("flip", "anim-flip");
+    outcome.hands.forEach((h, hi) => {
+      const from = outcome.hands.length > 1 ? 1 : full ? Math.max(2, q.hand.length) : q.hand.length;
+      for (let i = from; i < h.cards.length; i++) t.hands[hi][i] = at("card", "anim-deal");
+    });
+    for (let i = 2; i < outcome.dealer.length; i++) t.dealer[i] = at("card", "anim-deal");
+    if (outcome.net > 0) sounds.push({ name: "chips", delay: step * stagger + 120 });
+  }
+  return t;
+}
+
+const animProps = (a: Anim | undefined) => (a ? { className: a.cls, style: { animationDelay: `${a.delay}ms` } } : {});
+
+/** Remembers which deal was last voiced, so a re-render never repeats the sounds. */
+let lastDealSounds = "";
+
+function QuestionView({
+  q,
+  s,
+  phase,
+  flashIdx,
+  inputs,
+  setInputs,
+  input1,
+  input2,
+  onAnswer,
+  onSubmitNumbers,
+  outcome,
+  stagger,
+}: {
+  q: Question;
+  s: Settings;
+  stagger: number;
+  phase: Phase;
+  flashIdx: number;
+  inputs: [string, string];
+  setInputs: (v: [string, string]) => void;
+  input1: RefObject<HTMLInputElement | null>;
+  input2: RefObject<HTMLInputElement | null>;
+  onAnswer: (a: Answer) => void;
+  onSubmitNumbers: () => void;
+  outcome?: Outcome;
+}) {
+  const size = s.cardSize;
+  const fc = s.fourColor;
+  const disabled = phase !== "answer";
+  const tl = q.kind === "play" || q.kind === "insurance" ? dealTimeline(q, outcome, q.kind === "play" && !!q.watch, stagger) : null;
+
+  // Voice the deal: once when the hand appears and once when it's played out.
+  useEffect(() => {
+    if (!tl) return;
+    const key = `${q.id}:${outcome ? "out" : "deal"}`;
+    if (lastDealSounds === key) return;
+    lastDealSounds = key;
+    // Sounds keep their rhythm even with animations off.
+    const scale = stagger > 0 ? 1 : 0;
+    tl.sounds.forEach((x, i) => sfx.play(x.name, scale ? x.delay : i * 60));
+  });
+
+  // Each flashed card group gets a card sound.
+  useEffect(() => {
+    if (q.kind === "number" && phase === "flash") sfx.play("card");
+  }, [q, phase, flashIdx]);
+
+  if (q.kind === "play" || q.kind === "insurance") {
+    if (!tl) return null;
+    return (
+      <div className={`flex flex-col items-center gap-7 ${disabled ? "pointer-events-none" : ""}`}>
+        <div className="flex flex-col items-center gap-1">
+          <div className="flex gap-2">
+            {outcome ? (
+              outcome.dealer.map((c, i) => <PlayingCard key={i} card={c} size={size} fourColor={fc} {...animProps(tl.dealer[i])} />)
+            ) : (
+              <>
+                <PlayingCard card={q.dealer} size={size} fourColor={fc} {...animProps(tl.dealer[0])} />
+                <PlayingCard size={size} {...animProps(tl.dealer[1])} />
+              </>
+            )}
+          </div>
+          {outcome && <div className="text-[11px] text-white/40">Dealer {handValueLabel(outcome.dealer)}</div>}
+        </div>
+        <div className="flex h-8 items-center">{q.showTc && q.tc !== undefined && <TcBadge tc={q.tc} />}</div>
+        <div className="flex items-end gap-10">
+          {q.others.length > 0 && (
+            <div className="flex gap-1 opacity-80">
+              {q.others.slice(0, Math.ceil(q.others.length / 2)).map((c, i) => (
+                <PlayingCard key={i} card={c} size="sm" fourColor={fc} {...animProps(tl.others[i])} />
+              ))}
+            </div>
+          )}
+          {outcome ? (
+            <div className="flex items-end gap-8">
+              {outcome.hands.map((h, hi) => (
+                <div key={hi} className="flex flex-col items-center gap-1.5">
+                  <div className="flex gap-1.5">
+                    {h.cards.map((c, i) => (
+                      <PlayingCard key={i} card={c} size={size} fourColor={fc} {...animProps(tl.hands[hi]?.[i])} />
+                    ))}
+                  </div>
+                  <div className="text-[11px] tabular-nums">
+                    <span className="text-white/45">{h.note}</span>
+                    {s.scoreMode === "bankroll" && (
+                      <span className={`ml-2 ${h.result > 0 ? "text-emerald-300" : h.result < 0 ? "text-rose-300" : "text-white/50"}`}>
+                        {fmtMoney(h.result * s.unit, true)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="flex gap-1.5">
+              {q.hand.map((c, i) => (
+                <PlayingCard key={i} card={c} size={size} fourColor={fc} {...animProps(tl.hands[0]?.[i])} />
+              ))}
+            </div>
+          )}
+          {q.others.length > 1 && (
+            <div className="flex gap-1 opacity-80">
+              {q.others.slice(Math.ceil(q.others.length / 2)).map((c, i) => (
+                <PlayingCard key={i} card={c} size="sm" fourColor={fc} {...animProps(tl.others[i + Math.ceil(q.others.length / 2)])} />
+              ))}
+            </div>
+          )}
+        </div>
+        {outcome?.insurance !== undefined && s.scoreMode === "bankroll" && (
+          <div className="text-[11px] text-white/45">
+            Insurance <span className={outcome.insurance > 0 ? "text-emerald-300" : "text-rose-300"}>{fmtMoney(outcome.insurance * s.unit, true)}</span>
+          </div>
+        )}
+        <div className={`mt-2 flex min-h-16 flex-wrap justify-center gap-2 transition-opacity ${disabled ? "opacity-40" : ""} ${q.kind === "play" && q.watch ? "invisible" : ""}`}>
+          {q.kind === "play" ? (
+            (["H", "S", "D", "P", "R"] as Action[]).map((a) =>
+              q.allowed.includes(a) ? (
+                <ActionButton key={a} label={ACTION_LABEL[a]} k={ACTION_KEYS[a]} hint={s.keyHints} accent={ACTION_ACCENT[a]} onClick={() => onAnswer(a)} />
+              ) : null,
+            )
+          ) : (
+            <>
+              <div className="w-full pb-1 text-center text-sm text-white/60">Insurance?</div>
+              <ActionButton label="Insure" k="Y" hint={s.keyHints} onClick={() => onAnswer(true)} />
+              <ActionButton label="No" k="N" hint={s.keyHints} onClick={() => onAnswer(false)} />
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (q.kind === "bet") {
+    return (
+      <div className={`flex flex-col items-center gap-8 ${disabled ? "pointer-events-none" : ""}`}>
+        <div className="text-xs uppercase tracking-[0.2em] text-white/40">Next bet</div>
+        {q.hidden ? (
+          <div className="text-sm text-white/60">Use your running count</div>
+        ) : (
+          <div className="scale-125">
+            <TcBadge tc={q.tc} rc={q.rc} decks={q.decksLeft} />
+          </div>
+        )}
+        <div className={`flex flex-wrap justify-center gap-2 ${disabled ? "opacity-40" : ""}`}>
+          {q.options.map((u, i) => (
+            <ActionButton
+              key={u}
+              label={u === 0 ? "Sit out" : `${u} unit${u > 1 ? "s" : ""}`}
+              sub={u === 0 ? undefined : `$${u * s.unit}`}
+              k={String(i + 1)}
+              hint={s.keyHints}
+              onClick={() => onAnswer(u)}
+            />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // number question
+  if (phase === "flash") {
+    const group = q.flash.slice(flashIdx, flashIdx + s.flashGroup);
+    return (
+      <div className="flex flex-col items-center gap-6">
+        <div key={flashIdx} className="flex gap-2">
+          {group.map((c, i) => (
+            <PlayingCard key={i} card={c} size={size === "sm" ? "md" : "lg"} fourColor={fc} className="anim-flash" style={{ animationDelay: `${i * 40}ms` }} />
+          ))}
+        </div>
+        <div className="text-xs tabular-nums text-white/30">
+          {Math.min(flashIdx + s.flashGroup, q.flash.length)}/{q.flash.length}
+        </div>
+      </div>
+    );
+  }
+
+  const inputCls =
+    "w-40 rounded-xl border border-white/15 bg-black/20 px-4 py-3 text-center text-2xl tabular-nums outline-none focus:border-emerald-400/60";
+
+  return (
+    <form
+      className="flex flex-col items-center gap-5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmitNumbers();
+      }}
+    >
+      <div className="text-center">
+        <div className="text-xl text-white/85">{q.prompt}</div>
+        {q.sub && <div className="mt-1 text-sm text-white/45">{q.sub}</div>}
+      </div>
+      <input
+        ref={input1}
+        value={inputs[0]}
+        disabled={disabled}
+        inputMode="decimal"
+        autoComplete="off"
+        onChange={(e) => setInputs([e.target.value.replace(/[^0-9.+-]/g, ""), inputs[1]])}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && q.second && !inputs[1]) {
+            e.preventDefault();
+            input2.current?.focus();
+          }
+        }}
+        className={inputCls}
+        placeholder="0"
+      />
+      {q.second && (
+        <>
+          <div className="text-center">
+            <div className="text-white/80">{q.second.prompt}</div>
+            {q.second.sub && <div className="text-sm text-white/45">{q.second.sub}</div>}
+          </div>
+          <input
+            ref={input2}
+            value={inputs[1]}
+            disabled={disabled}
+            inputMode="decimal"
+            autoComplete="off"
+            onChange={(e) => setInputs([inputs[0], e.target.value.replace(/[^0-9.+-]/g, "")])}
+            className={inputCls}
+            placeholder="0"
+          />
+        </>
+      )}
+      {!disabled && (
+        <button className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-medium text-white hover:bg-emerald-400">
+          Submit <CornerDownLeft size={13} />
+        </button>
+      )}
+    </form>
+  );
+}
+
+function Home({
+  s,
+  setSettings,
+  canStart,
+  problem,
+  onStart,
+  onSettings,
+  onCharts,
+  onStats,
+  history,
+  best,
+  error,
+}: {
+  s: Settings;
+  setSettings: (s: Settings) => void;
+  onStats: () => void;
+  canStart: boolean;
+  problem: string | null;
+  onStart: () => void;
+  onSettings: () => void;
+  onCharts: () => void;
+  history: SessionRecord[];
+  best: number;
+  error: string | null;
+}) {
+  const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setSettings({ ...s, [k]: v });
+  const training = s.sessionType === "training";
+  const exercise = EXERCISES.find((e) => e.id === s.exercise)!;
+  const handsMatter = training ? s.train.strategy || s.train.deviations : exercise.usesHands;
+  const t = s.train;
+  const trainingBlurb = (() => {
+    const parts: string[] = [];
+    if (t.bet) parts.push("bet each hand from your ramp");
+    if (t.strategy || t.deviations) parts.push(t.deviations ? "play each hand, using deviations at the count" : "play each hand");
+    if (t.count) parts.push(`keep the running count (checked every ${s.countCheckEvery} hands)`);
+    if (!parts.length) return "Pick what to train.";
+    const text = parts.join(", ");
+    const tail = t.count ? "" : t.deviations || t.bet ? " The true count is shown on screen." : "";
+    const watch = !t.strategy && !t.deviations ? " Hands are dealt out for you." : "";
+    return `Real hands from one shoe: ${text}.${watch}${tail}`;
+  })();
+  const preset = matchPreset(s);
+  const label = "mb-2 text-[11px] uppercase tracking-[0.14em] text-white/40";
+
+  return (
+    <div className="flex flex-1 flex-col">
+      <header className="flex justify-end gap-1 px-5 py-3">
+        <IconButton onClick={onStats} title="Stats and session reviews">
+          <BarChart3 size={16} />
+        </IconButton>
+        <IconButton onClick={onCharts} title="Charts (C)">
+          <TableProperties size={16} />
+        </IconButton>
+        <IconButton onClick={onSettings} title="Settings">
+          <SettingsIcon size={16} />
+        </IconButton>
+      </header>
+
+      <div className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center gap-9 px-6 pb-16">
+        <h1 className="text-3xl font-light tracking-tight">Joe’s Blackjack Trainer</h1>
+
+        <div className="space-y-6">
+          <div className="inline-grid grid-cols-2 gap-1 self-start rounded-lg bg-black/20 p-0.5">
+            {(
+              [
+                ["training", "Training"],
+                ["exercise", "Drills"],
+              ] as const
+            ).map(([id, name]) => (
+              <button
+                key={id}
+                onClick={() => set("sessionType", id)}
+                className={`rounded-md px-5 py-1.5 text-sm font-medium transition-colors ${
+                  s.sessionType === id ? "bg-white text-zinc-900 shadow" : "text-white/60 hover:text-white"
+                }`}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+
+          {/* Both panels share one grid cell so switching never changes the page height. */}
+          <div className="grid">
+            <div className={`[grid-area:1/1] ${training ? "" : "invisible"}`} aria-hidden={!training}>
+              <div className={label}>Train</div>
+              <div className="flex flex-wrap gap-2">
+                {TRAIN_ASPECTS.map((a) => (
+                  <Chip key={a.id} active={s.train[a.id]} onClick={() => set("train", { ...s.train, [a.id]: !s.train[a.id] })}>
+                    {a.label}
+                  </Chip>
+                ))}
+              </div>
+              <p className="mt-2 min-h-[2.5rem] text-xs leading-relaxed text-white/45">{trainingBlurb}</p>
+            </div>
+            <div className={`[grid-area:1/1] ${training ? "invisible" : ""}`} aria-hidden={training}>
+              <div className={label}>Drill</div>
+              <div className="flex flex-wrap gap-2">
+                {EXERCISES.map((e) => (
+                  <Chip key={e.id} active={s.exercise === e.id} onClick={() => set("exercise", e.id)}>
+                    {e.label}
+                  </Chip>
+                ))}
+              </div>
+              <p className="mt-2 min-h-[2.5rem] text-xs leading-relaxed text-white/45">{exercise.blurb}</p>
+            </div>
+          </div>
+
+          <div className={`transition-opacity ${handsMatter ? "" : "pointer-events-none opacity-35"}`}>
+            <div className={label}>
+              Hands <span className="normal-case tracking-normal text-white/30">which hands to deal</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {HAND_TYPES.map((h) => (
+                <Chip key={h.id} active={s.hands[h.id]} onClick={() => set("hands", { ...s.hands, [h.id]: !s.hands[h.id] })}>
+                  {h.label}
+                </Chip>
+              ))}
+            </div>
+          </div>
+          <div>
+            <div className={label}>House rules</div>
+            <div className="flex flex-wrap gap-2">
+              {PRESETS.map((p) => (
+                <Chip key={p.id} active={preset?.id === p.id} onClick={() => setSettings({ ...s, ...p.rules, presetId: p.id })}>
+                  {p.name}
+                </Chip>
+              ))}
+              {!preset && (
+                <Chip active onClick={onSettings}>
+                  Custom
+                </Chip>
+              )}
+            </div>
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+              {[...ruleTags(s), SYSTEMS[s.system].name].map((t) => (
+                <span key={t} className="rounded-full bg-black/20 px-2.5 py-0.5 text-[11px] text-white/60">
+                  {t}
+                </span>
+              ))}
+              <button onClick={onSettings} className="ml-1 text-[11px] text-white/45 underline-offset-2 hover:text-white hover:underline">
+                Edit rules
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-3 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="w-24 text-white/45">Session</span>
+            <Segmented
+              value={s.sessionMode === "endless" ? "endless" : s.sessionMode === "timed" ? `t${s.sessionMinutes}` : `q${s.sessionQuestions}`}
+              onChange={(v) => {
+                if (v === "endless") setSettings({ ...s, sessionMode: "endless" });
+                else if (v.startsWith("t")) setSettings({ ...s, sessionMode: "timed", sessionMinutes: Number(v.slice(1)) });
+                else setSettings({ ...s, sessionMode: "questions", sessionQuestions: Number(v.slice(1)) });
+              }}
+              options={[
+                { value: "endless", label: "Endless" },
+                { value: "t2", label: "2m" },
+                { value: "t5", label: "5m" },
+                { value: "t10", label: "10m" },
+                { value: "q25", label: "25" },
+                { value: "q50", label: "50" },
+                { value: "q100", label: "100" },
+              ]}
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="w-24 text-white/45">Per hand</span>
+            <Segmented
+              value={s.decisionLimit}
+              onChange={(v) => set("decisionLimit", v)}
+              options={[0, 2, 3, 5, 10].map((n) => ({ value: n, label: n === 0 ? "Off" : `${n}s` }))}
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="w-24 text-white/45">Score</span>
+            <Segmented
+              value={s.scoreMode}
+              onChange={(v) => set("scoreMode", v)}
+              options={[
+                { value: "points", label: "Points" },
+                { value: "bankroll", label: "Bankroll" },
+              ]}
+            />
+            {s.scoreMode === "bankroll" && (
+              <Segmented
+                value={s.bankroll}
+                onChange={(v) => set("bankroll", v)}
+                options={[100, 200, 500, 1000].map((n) => ({ value: n, label: fmtMoney(n) }))}
+              />
+            )}
+          </div>
+          <p className="pt-1 text-xs text-white/40">
+            {s.scoreMode === "points"
+              ? "Points reward speed and streaks and are tracked against your best."
+              : `Hands are dealt out for pretend money at $${s.unit} a unit. Bet spread answers set the wager, and count mistakes cost a unit.`}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-4">
+          <button
+            onClick={onStart}
+            disabled={!canStart}
+            className="rounded-xl bg-emerald-400 px-8 py-3 text-sm font-semibold text-emerald-950 shadow-lg shadow-emerald-500/30 hover:bg-emerald-300 disabled:opacity-30"
+          >
+            Start
+          </button>
+          <span className="text-xs text-white/35">
+            or press <kbd className="rounded bg-black/25 px-1.5 py-0.5 font-sans text-white/60">Enter</kbd>
+          </span>
+          {(error || problem) && <span className="text-sm text-rose-300">{error ?? problem}</span>}
+        </div>
+
+        {history.length > 0 && (
+          <div className="text-xs text-white/45">
+            <div className="mb-2 flex items-center gap-5">
+              <span>Best {best.toLocaleString()} pts</span>
+              <span>{history.length} sessions</span>
+              <button onClick={onStats} className="text-white/65 underline-offset-2 hover:text-white hover:underline">
+                Stats and reviews
+              </button>
+            </div>
+            <div className="space-y-1">
+              {history.slice(0, 4).map((h) => (
+                <div key={h.date} className="flex gap-4 tabular-nums">
+                  <span className="w-28">
+                    {new Date(h.date).toLocaleDateString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                  </span>
+                  <span className="w-20">{h.mode === "bankroll" ? fmtMoney(h.net ?? 0, true) : `${h.score.toLocaleString()} pts`}</span>
+                  <span className="w-10">{Math.round((h.correct / h.total) * 100)}%</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Summary({
+  onReview,
+  s,
+  stats,
+  accuracy,
+  durationMs,
+  best,
+  onAgain,
+  onHome,
+}: {
+  onReview?: () => void;
+  s: Settings;
+  stats: Stats;
+  accuracy: number;
+  durationMs: number;
+  best: number;
+  onAgain: () => void;
+  onHome: () => void;
+}) {
+  const avg = stats.times.length ? stats.times.reduce((a, b) => a + b, 0) / stats.times.length : 0;
+  const cats = Object.entries(stats.byCat) as [Category, { c: number; t: number }][];
+  const bankroll = s.scoreMode === "bankroll";
+  const net = stats.bank - s.bankroll;
+  const heading = bankroll ? (stats.bank <= 0 ? "Busted" : net >= 0 ? "Walked away up" : "Walked away down") : stats.score >= best && stats.score > 0 ? "New best" : "Session complete";
+  return (
+    <div className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center gap-8 px-6 py-12">
+      <div>
+        <div className="text-xs uppercase tracking-[0.2em] text-white/40">{heading}</div>
+        <div className="mt-2 flex items-baseline gap-4">
+          <span className="text-5xl font-light tabular-nums">{bankroll ? fmtMoney(stats.bank) : stats.score.toLocaleString()}</span>
+          {bankroll && <span className={`text-lg tabular-nums ${net >= 0 ? "text-emerald-300" : "text-rose-300"}`}>{fmtMoney(net, true)}</span>}
+        </div>
+      </div>
+      <div className="grid grid-cols-4 gap-4 text-sm">
+        {[
+          ["Accuracy", `${accuracy}%`],
+          ["Answered", `${stats.correct}/${stats.total}`],
+          ["Best streak", String(stats.bestStreak)],
+          ["Avg time", `${(avg / 1000).toFixed(1)}s`],
+        ].map(([k, v]) => (
+          <div key={k}>
+            <div className="text-xs text-white/40">{k}</div>
+            <div className="mt-1 tabular-nums">{v}</div>
+          </div>
+        ))}
+      </div>
+      {stats.decisions > 0 && (
+        <div className="text-sm text-white/60">
+          EV lost <span className="tabular-nums text-white">{fmtUnits(stats.evLost)}</span>
+          <span className="ml-2 text-white/40">
+            ({fmtMoney(stats.evLost * s.unit)} at ${s.unit}/unit over {stats.decisions} hands)
+          </span>
+        </div>
+      )}
+      {cats.length > 0 && (
+        <div className="space-y-2">
+          {cats.map(([k, v]) => {
+            const pct = Math.round((v.c / v.t) * 100);
+            return (
+              <div key={k} className="flex items-center gap-3 text-xs">
+                <span className="w-28 text-white/60">{CAT_LABEL[k]}</span>
+                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/10">
+                  <div className={`h-full rounded-full ${pct >= 90 ? "bg-emerald-400" : pct >= 70 ? "bg-amber-300" : "bg-rose-400"}`} style={{ width: `${pct}%` }} />
+                </div>
+                <span className="w-10 text-right tabular-nums text-white/80">{pct}%</span>
+                <span className="w-12 text-right tabular-nums text-white/35">
+                  {v.c}/{v.t}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {stats.mistakes.length > 0 && (
+        <div>
+          <div className="mb-2 text-[11px] uppercase tracking-[0.14em] text-white/35">Mistakes</div>
+          <div className="max-h-48 space-y-1 overflow-y-auto pr-2 text-xs">
+            {stats.mistakes.map((m, i) => (
+              <div key={i} className="flex justify-between gap-4 border-b border-white/5 py-1.5">
+                <span className="text-white/70">{m.explain}</span>
+                <span className="shrink-0 text-rose-300/70">
+                  you: {m.given}
+                  {m.evLoss !== undefined && <span className="ml-2 text-white/40">−{fmtUnits(m.evLoss)}</span>}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="text-xs text-white/30">Session time {fmtTime(durationMs)}</div>
+      <div className="flex gap-3">
+        <button
+          onClick={onAgain}
+          className="flex items-center gap-2 rounded-xl bg-emerald-400 px-6 py-2.5 text-sm font-semibold text-emerald-950 shadow-lg shadow-emerald-500/30 hover:bg-emerald-300"
+        >
+          Again <CornerDownLeft size={15} className="opacity-60" />
+        </button>
+        <button onClick={onHome} className="rounded-xl border border-white/15 px-6 py-2.5 text-sm text-white/70 hover:bg-white/10">
+          Home
+        </button>
+        {onReview && (
+          <button onClick={onReview} className="rounded-xl border border-white/15 px-6 py-2.5 text-sm text-white/70 hover:bg-white/10">
+            Review session
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}

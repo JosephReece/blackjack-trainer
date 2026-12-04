@@ -1,20 +1,25 @@
 {
-  "name": "blackjack-trainer",
+  "name": "joes-blackjack-trainer",
   "version": "0.1.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "tauri": "tauri",
+    "app:dev": "tauri dev",
+    "app:build": "tauri build"
   },
   "dependencies": {
+    "lucide-react": "^1.87.0",
     "next": "16.5.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
+    "@tauri-apps/cli": "^2.13.0",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
@@ -22,5 +27,15 @@
     "eslint-config-next": "16.5.0",
     "tailwindcss": "4.3.3",
     "typescript": "^5"
-  }
+  },
+  "description": "Joe's Blackjack Trainer: practise basic strategy, card counting, deviations and bet spreads.",
+  "author": "Joe",
+  "keywords": [
+    "blackjack",
+    "card counting",
+    "basic strategy",
+    "hi-lo",
+    "trainer",
+    "tauri"
+  ]
 }
