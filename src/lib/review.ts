@@ -1,7 +1,8 @@
 import { upValue } from "./cards";
 import type { Answer, Category, Question } from "./engine";
 import { fmtSigned } from "./engine";
-import { EvContext, compositionFor, evTable, handEvs } from "./ev";
+import { compositionFor } from "./ev";
+import { evsFor } from "./evDeviations";
 import { rulesOf } from "./settings";
 import type { Settings } from "./settings";
 import { Action, Rules, handLabel, upLabel } from "./strategy";
@@ -26,17 +27,6 @@ export interface MistakeRecord {
   timeout?: boolean;
 }
 
-const tables = new Map<string, Record<number, EvContext>>();
-function evFor(r: Rules, tc: number | null) {
-  const key = `${r.h17}${r.das}${r.surrender}${r.enhc}${r.doubleOn}|${tc}`;
-  let t = tables.get(key);
-  if (!t) {
-    t = evTable(r, tc);
-    tables.set(key, t);
-  }
-  return t;
-}
-
 /** Rough Hi-Lo player edge per unit bet at a true count (≈ −0.5% off the top, +0.5% per TC). */
 export const edgeAt = (tc: number) => -0.005 + 0.005 * tc;
 
@@ -48,7 +38,7 @@ export function assessMistake(q: Question, a: Answer | null, given: string, corr
   if (q.kind === "play") {
     const up = upValue(q.dealer);
     const tc = q.tc ?? null;
-    const evs = handEvs(evFor(rules, tc)[up], q.hand, rules);
+    const evs = evsFor(q.hand, up, rules, tc ?? 0);
     let evLoss: number | undefined;
     if (a !== null) {
       const right = evs[q.answer];

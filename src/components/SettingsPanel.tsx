@@ -5,7 +5,7 @@ import { CARD_BACKS, FELTS, BackPattern, CardBack, CardFace, Felt, feltVars } fr
 import { CardLookContext, PlayingCard } from "./PlayingCard";
 import { sfx } from "@/lib/sound";
 import { SYSTEMS, SystemId, ROUNDING_LABEL, Rounding } from "@/lib/counting";
-import { DEFAULT_SETTINGS, EXERCISES, HAND_TYPES, Settings, TRAIN_ASPECTS } from "@/lib/settings";
+import { BET_PRESETS, DEFAULT_SETTINGS, EXERCISES, HAND_TYPES, Settings, TRAIN_ASPECTS, fmtEdge, houseEdge, matchBetPreset } from "@/lib/settings";
 import { Chip, Row, Section, Segmented, Stepper, Toggle } from "./controls";
 
 const TC_LABELS = ["≤1", "2", "3", "4", "5", "6+"];
@@ -75,6 +75,21 @@ export function SettingsPanel({
           </Section>
 
           <Section title="Training table" note="Training deals every card from one shoe, so the count is real.">
+            <Row
+              label="Dealing"
+              hint={s.scoreMode === "bankroll" ? "Bankroll sessions are always dealt naturally" : "Natural deals every round off the top"}
+            >
+              <div className={s.scoreMode === "bankroll" ? "pointer-events-none opacity-40" : ""}>
+                <Segmented
+                  value={s.scoreMode === "bankroll" ? "natural" : s.dealing}
+                  onChange={(v) => set("dealing", v)}
+                  options={[
+                    { value: "targeted", label: "Targeted" },
+                    { value: "natural", label: "Natural" },
+                  ]}
+                />
+              </div>
+            </Row>
             <Row label="Other players' cards" hint="Extra cards per hand to count">
               <Stepper value={s.otherCards} min={0} max={10} onChange={(v) => set("otherCards", v)} />
             </Row>
@@ -83,7 +98,7 @@ export function SettingsPanel({
             </Row>
           </Section>
 
-          <Section title="Hands" note="Which hands are dealt for strategy and deviation practice. Soft hands have no I18 deviations.">
+          <Section title="Hands" note="Which hands are dealt for strategy and deviation practice.">
             <div className="flex flex-wrap gap-2">
               {HAND_TYPES.map((d) => (
                 <Chip key={d.id} active={s.hands[d.id]} onClick={() => set("hands", { ...s.hands, [d.id]: !s.hands[d.id] })}>
@@ -99,7 +114,7 @@ export function SettingsPanel({
             </Row>
           </Section>
 
-          <Section title="Table rules">
+          <Section title="Table rules" note={`House edge with perfect basic strategy ≈ ${fmtEdge(houseEdge(s))}`}>
             <Row label="Decks">
               <Segmented value={s.decks} onChange={(v) => set("decks", v)} options={[1, 2, 4, 6, 8].map((n) => ({ value: n, label: String(n) }))} />
             </Row>
@@ -119,8 +134,29 @@ export function SettingsPanel({
             <Row label="Late surrender">
               <Toggle value={s.surrender} onChange={(v) => set("surrender", v)} />
             </Row>
-            <Row label="No hole card" hint="European: dealer blackjack takes doubles and splits">
-              <Toggle value={s.enhc} onChange={(v) => set("enhc", v)} />
+            <Row label="Blackjack pays">
+              <Segmented
+                value={s.bjPays}
+                onChange={(v) => set("bjPays", v)}
+                options={[
+                  { value: "3:2", label: "3:2" },
+                  { value: "6:5", label: "6:5" },
+                ]}
+              />
+            </Row>
+            <Row
+              label="Dealer blackjack"
+              hint={!s.enhc ? "Dealer peeks, so it ends the hand before you act" : s.obo ? "No hole card; only original bets are lost" : "No hole card; doubles and splits are lost too"}
+            >
+              <Segmented
+                value={!s.enhc ? "peek" : s.obo ? "obo" : "enhc"}
+                onChange={(v) => onChange({ ...s, enhc: v !== "peek", obo: v === "obo" })}
+                options={[
+                  { value: "peek", label: "Peek", title: "US style: the dealer checks for blackjack first" },
+                  { value: "enhc", label: "Takes all", title: "European no hole card: doubles and splits are lost too" },
+                  { value: "obo", label: "Original bet", title: "No hole card, but only original bets are lost" },
+                ]}
+              />
             </Row>
             <Row label="Double on">
               <Segmented
@@ -133,18 +169,28 @@ export function SettingsPanel({
                 ]}
               />
             </Row>
+            <Row label="Split up to">
+              <Segmented
+                value={s.splitHands}
+                onChange={(v) => set("splitHands", v)}
+                options={[2, 3, 4].map((n) => ({ value: n, label: `${n} hands` }))}
+              />
+            </Row>
+            <Row label="Resplit aces" hint={s.splitHands > 2 ? undefined : "Needs more than 2 hands"}>
+              <Toggle value={s.resplitAces} onChange={(v) => set("resplitAces", v)} disabled={s.splitHands <= 2} />
+            </Row>
+            <Row label="Hit split aces" hint="Otherwise one card each">
+              <Toggle value={s.hitSplitAces} onChange={(v) => set("hitSplitAces", v)} />
+            </Row>
             <Row label="Penetration">
               <Stepper value={s.penetration} min={0.5} max={0.9} step={0.05} onChange={(v) => set("penetration", v)} format={(v) => `${Math.round(v * 100)}%`} />
             </Row>
           </Section>
 
-          <Section title="Deviations" note="Indices are Hi-Lo multi-deck values. Play the deviation at true count ≥ index.">
-            <Row label="Illustrious 18">
-              <Toggle value={s.i18} onChange={(v) => set("i18", v)} />
-            </Row>
-            <Row label="Fab 4 surrenders" hint={s.surrender ? undefined : "Needs late surrender"}>
-              <Toggle value={s.fab4} onChange={(v) => set("fab4", v)} disabled={!s.surrender} />
-            </Row>
+          <Section
+            title="Deviations"
+            note="Index plays are worked out from expected value for your table rules: wherever the count makes a different play the best one. See Charts → True count for the full list."
+          >
             <Row label="Insurance">
               <Toggle value={s.insurance} onChange={(v) => set("insurance", v)} />
             </Row>
@@ -204,6 +250,22 @@ export function SettingsPanel({
           </Section>
 
           <Section title="Bet spread" note={`Spread 1–${Math.max(...s.ramp)}, max bet $${Math.max(...s.ramp) * s.unit}`}>
+            <div>
+              <div className="mb-2 text-sm text-white/85">Strategy</div>
+              <div className="flex flex-wrap gap-2">
+                {BET_PRESETS.map((p) => (
+                  <Chip key={p.id} active={matchBetPreset(s)?.id === p.id} onClick={() => onChange({ ...s, ...p.bet, betPreset: p.id })}>
+                    {p.name}
+                  </Chip>
+                ))}
+                {!matchBetPreset(s) && (
+                  <Chip active onClick={() => undefined}>
+                    Custom
+                  </Chip>
+                )}
+              </div>
+              <p className="mt-2 text-xs text-white/35">Pick a starting point, then fine-tune the ramp below. Any change makes it Custom.</p>
+            </div>
             <Row label="Unit size">
               <Stepper value={s.unit} min={5} max={500} step={5} onChange={(v) => set("unit", v)} format={(v) => `$${v}`} />
             </Row>
@@ -226,14 +288,24 @@ export function SettingsPanel({
                 </label>
               ))}
             </div>
-            <Row label="Wong out" hint="Sit out below a true count">
+            <Row label="Wong out" hint="Sit out when the count turns against you">
               <Toggle value={s.wongOut} onChange={(v) => set("wongOut", v)} />
             </Row>
-            {s.wongOut && (
-              <Row label="Leave when TC below">
-                <Stepper value={s.wongOutBelow} min={-5} max={2} onChange={(v) => set("wongOutBelow", v)} format={(v) => (v > 0 ? `+${v}` : String(v))} />
-              </Row>
-            )}
+            <Row label="Keep enough to double" hint="Bankroll mode: the right bet leaves at least as much behind">
+              <Toggle value={s.keepDoubleReserve} onChange={(v) => set("keepDoubleReserve", v)} />
+            </Row>
+            <Row
+              label="Wong-out threshold"
+              hint={
+                s.wongOut
+                  ? `Sit out at TC ${s.wongOutBelow - 1 > 0 ? "+" : ""}${s.wongOutBelow - 1} or lower, play again at ${s.wongOutBelow > 0 ? "+" : ""}${s.wongOutBelow}`
+                  : "Turn on Wong out to use it"
+              }
+            >
+              <div className={s.wongOut ? "" : "pointer-events-none opacity-30"}>
+                <Stepper value={s.wongOutBelow} min={-5} max={5} onChange={(v) => set("wongOutBelow", v)} format={(v) => `TC < ${v > 0 ? "+" : ""}${v}`} />
+              </div>
+            </Row>
             <Row label="Show running count + decks" hint={balanced ? "Convert to TC yourself" : "Balanced systems only"}>
               <Toggle value={s.betShowRc} onChange={(v) => set("betShowRc", v)} disabled={!balanced} />
             </Row>
@@ -250,7 +322,7 @@ export function SettingsPanel({
             <Row label="Mode">
               <Segmented
                 value={s.scoreMode}
-                onChange={(v) => set("scoreMode", v)}
+                onChange={(v) => onChange({ ...s, scoreMode: v, dealing: v === "points" ? "targeted" : "natural" })}
                 options={[
                   { value: "points", label: "Points" },
                   { value: "bankroll", label: "Bankroll" },
@@ -288,6 +360,9 @@ export function SettingsPanel({
             )}
             <Row label="Time per decision" hint="Running out counts as wrong">
               <Stepper value={s.decisionLimit} min={0} max={30} step={0.5} onChange={(v) => set("decisionLimit", v)} format={(v) => (v === 0 ? "Off" : `${v}s`)} />
+            </Row>
+            <Row label="Extra time to bet" hint="Added to the per-decision limit when placing chips">
+              <Stepper value={s.betLeeway} min={0} max={15} onChange={(v) => set("betLeeway", v)} format={(v) => (v === 0 ? "None" : `+${v}s`)} />
             </Row>
             <Row label="Show clock">
               <Toggle value={s.showClock} onChange={(v) => set("showClock", v)} />

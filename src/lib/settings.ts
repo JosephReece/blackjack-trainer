@@ -1,6 +1,6 @@
 import type { Rounding, SystemId } from "./counting";
 import type { MistakeRecord } from "./review";
-import type { DoubleOn, Rules } from "./strategy";
+import type { BjPays, DoubleOn, Rules } from "./strategy";
 import type { BackPattern, CardBack, CardFace, Felt } from "./palette";
 
 export type HandType = "hard" | "soft" | "pairs";
@@ -61,7 +61,14 @@ export interface Settings {
   das: boolean;
   surrender: boolean;
   enhc: boolean;
+  /** with no hole card: a dealer blackjack only takes original bets */
+  obo: boolean;
   doubleOn: DoubleOn;
+  bjPays: BjPays;
+  /** most hands one pair can become (2 = no resplitting) */
+  splitHands: number;
+  resplitAces: boolean;
+  hitSplitAces: boolean;
   penetration: number;
   /** last house-rules preset picked (several casinos share the same rules) */
   presetId?: string;
@@ -70,9 +77,7 @@ export interface Settings {
   skipTrivial: boolean;
   multiCard: boolean;
 
-  // Deviations
-  i18: boolean;
-  fab4: boolean;
+  // Deviations (index plays are worked out from EV for the table rules)
   insurance: boolean;
   tcSpread: number;
 
@@ -93,10 +98,18 @@ export interface Settings {
   ramp: number[]; // units for TC ≤1, 2, 3, 4, 5, ≥6
   wongOut: boolean;
   wongOutBelow: number;
+  /** last betting strategy preset picked */
+  betPreset?: string;
+  /** extra seconds on the per-decision limit when placing a bet */
+  betLeeway: number;
+  /** bankroll mode: cap bets at half the bankroll so a double or split is always covered */
+  keepDoubleReserve: boolean;
   betShowRc: boolean;
 
   // Scoring
   scoreMode: ScoreMode;
+  /** training: "natural" deals every round off the top; "targeted" builds decision hands to order */
+  dealing: "natural" | "targeted";
   bankroll: number;
 
   // Timer
@@ -139,15 +152,18 @@ export const DEFAULT_SETTINGS: Settings = {
   das: true,
   surrender: false,
   enhc: true,
+  obo: false,
   doubleOn: "any",
+  bjPays: "3:2",
+  splitHands: 2,
+  resplitAces: false,
+  hitSplitAces: false,
   penetration: 0.75,
   presetId: "grosvenor",
 
   skipTrivial: true,
   multiCard: false,
 
-  i18: true,
-  fab4: true,
   insurance: true,
   tcSpread: 3,
 
@@ -166,9 +182,13 @@ export const DEFAULT_SETTINGS: Settings = {
   ramp: [1, 2, 4, 6, 8, 12],
   wongOut: false,
   wongOutBelow: -1,
+  betPreset: "aggressive",
+  betLeeway: 3,
+  keepDoubleReserve: false,
   betShowRc: false,
 
   scoreMode: "points",
+  dealing: "targeted",
   bankroll: 200,
 
   decisionLimit: 0,
@@ -196,10 +216,25 @@ export const DEFAULT_SETTINGS: Settings = {
 };
 
 export function rulesOf(s: Settings): Rules {
-  return { decks: s.decks, h17: s.h17, das: s.das, surrender: s.surrender, enhc: s.enhc, doubleOn: s.doubleOn };
+  return {
+    decks: s.decks,
+    h17: s.h17,
+    das: s.das,
+    surrender: s.surrender,
+    enhc: s.enhc,
+    obo: s.obo,
+    doubleOn: s.doubleOn,
+    bjPays: s.bjPays,
+    splitHands: s.splitHands,
+    resplitAces: s.resplitAces,
+    hitSplitAces: s.hitSplitAces,
+  };
 }
 
-type RuleFields = Pick<Settings, "decks" | "h17" | "das" | "surrender" | "enhc" | "doubleOn" | "penetration">;
+export type RuleFields = Pick<
+  Settings,
+  "decks" | "h17" | "das" | "surrender" | "enhc" | "obo" | "doubleOn" | "bjPays" | "splitHands" | "resplitAces" | "hitSplitAces" | "penetration"
+>;
 
 export interface RulePreset {
   id: string;
@@ -213,60 +248,97 @@ export interface RulePreset {
 }
 
 /**
- * UK casino rule sets. Published venue rules are sparse, so each preset notes where its
- * rules come from. Common UK ground: no hole card (the dealer's blackjack takes doubles
- * and splits), dealer stands on all 17s, double after split, no surrender.
+ * Rule sets that actually play differently. UK venues publish little, and the ones we found
+ * (Grosvenor, Hippodrome, Aspers, Genting) all describe the same game, so they share one preset.
  */
-const UK = { h17: false, surrender: false, enhc: true, das: true, penetration: 0.75 } as const;
+const UK: RuleFields = {
+  decks: 6,
+  h17: false,
+  das: true,
+  surrender: false,
+  enhc: true,
+  obo: false,
+  doubleOn: "any",
+  bjPays: "3:2",
+  splitHands: 2,
+  resplitAces: false,
+  hitSplitAces: false,
+  penetration: 0.75,
+};
+const VEGAS: RuleFields = { ...UK, enhc: false, surrender: true, splitHands: 4 };
 
 export const PRESETS: RulePreset[] = [
   {
     id: "grosvenor",
-    name: "Grosvenor",
-    region: "Regional venues, e.g. Coventry",
-    blurb: "6-deck shoe, double on any two cards",
+    name: "UK standard",
+    region: "Grosvenor, Hippodrome, Aspers, Genting and most UK tables",
+    blurb: "6 decks, dealer stands on soft 17, no hole card, double any two, split once",
+    note: "From venue rules and third-party guides; resplitting is assumed not allowed.",
+    rules: UK,
+  },
+  {
+    id: "uk-h17",
+    name: "UK hits soft 17",
+    region: "Some UK tables",
+    blurb: "UK standard, but the dealer hits soft 17",
     note: "Grosvenor says the soft 17 rule can vary by table.",
-    rules: { ...UK, decks: 6, doubleOn: "any" },
-  },  {
-    id: "uk",
-    name: "UK typical",
-    region: "Most UK casinos",
-    blurb: "6 decks, double on any two cards",
-    note: "The common UK game described by most guides.",
-    rules: { ...UK, decks: 6, doubleOn: "any" },
-  },
-  {
-    id: "hippodrome",
-    name: "Hippodrome",
-    region: "London, Leicester Square",
-    blurb: "6 decks, double on any two cards",
-    note: "Published rules: dealer stands on 17, double on any two. Deck count from a third-party guide.",
-    rules: { ...UK, decks: 6, doubleOn: "any" },
-  },
-  {
-    id: "aspers",
-    name: "Aspers",
-    region: "Stratford, London",
-    blurb: "6 decks, double on any two cards",
-    note: "From third-party guides to Aspers Stratford; not confirmed by Aspers.",
-    rules: { ...UK, decks: 6, doubleOn: "any" },
-  },
-
-  {
-    id: "genting",
-    name: "Genting",
-    region: "Regional venues, e.g. Stockport",
-    blurb: "6 decks, dealer stands on soft 17",
-    note: "Stockport confirms the dealer stands on soft 17. Deck count and doubling are assumed UK typical.",
-    rules: { ...UK, decks: 6, doubleOn: "any" },
+    rules: { ...UK, h17: true },
   },
   {
     id: "uk-911",
-    name: "UK 9 to 11 tables",
+    name: "UK 9 to 11 doubles",
     region: "Some UK tables",
-    blurb: "6 decks, double on 9 to 11 only",
-    note: "Some UK games restrict doubling to hard 9, 10 and 11.",
-    rules: { ...UK, decks: 6, doubleOn: "9-11" },
+    blurb: "UK standard, but double on hard 9, 10 and 11 only",
+    note: "No soft doubles and no doubling 8.",
+    rules: { ...UK, doubleOn: "9-11" },
+  },
+  {
+    id: "vegas-s17",
+    name: "Vegas S17",
+    region: "Higher-limit Las Vegas shoe games",
+    blurb: "6 decks, dealer peeks and stands on soft 17, surrender, resplit aces",
+    note: "The best common shoe game.",
+    rules: { ...VEGAS, resplitAces: true },
+  },
+  {
+    id: "vegas-h17",
+    name: "Vegas H17",
+    region: "Most Las Vegas shoe games",
+    blurb: "6 decks, dealer peeks and hits soft 17, surrender",
+    note: "The usual Strip shoe game.",
+    rules: { ...VEGAS, h17: true },
+  },
+  {
+    id: "atlantic-city",
+    name: "Atlantic City",
+    region: "Atlantic City",
+    blurb: "8 decks, dealer peeks and stands on soft 17, surrender",
+    note: "Standard Atlantic City shoe rules.",
+    rules: { ...VEGAS, decks: 8 },
+  },
+  {
+    id: "six-five",
+    name: "6:5 blackjack",
+    region: "Low-limit tables",
+    blurb: "Vegas H17 without surrender, and blackjack pays only 6:5",
+    note: "The 6:5 payout costs more than every other rule here put together.",
+    rules: { ...VEGAS, h17: true, surrender: false, bjPays: "6:5" },
+  },
+  {
+    id: "best",
+    name: "Lowest edge",
+    region: "Every player-friendly option here at once",
+    blurb: "1 deck, peek, stands on soft 17, surrender, resplit and hit aces",
+    note: "Not a real table; the best this trainer can deal.",
+    rules: { ...VEGAS, decks: 1, resplitAces: true, hitSplitAces: true },
+  },
+  {
+    id: "worst",
+    name: "Highest edge",
+    region: "Every house-friendly option here at once",
+    blurb: "8 decks, hits soft 17, no hole card, double 10–11 only, no DAS, 6:5",
+    note: "Not a real table; the worst this trainer can deal.",
+    rules: { ...UK, decks: 8, h17: true, das: false, doubleOn: "10-11", bjPays: "6:5" },
   },
 ];
 
@@ -280,12 +352,77 @@ export function matchPreset(s: Settings): RulePreset | undefined {
   return PRESETS.find((p) => fits(p, s));
 }
 
+/**
+ * Approximate house edge (%) for perfect basic strategy, built from published rule effects
+ * against a 6-deck, S17, DAS, peek, 3:2 game with resplits to 4 (0.42%). Deck counts and hitting
+ * split aces are calibrated to the trainer's own play (multi-deck charts, simulated), so this is
+ * the edge you face here rather than with deck-specific strategy. Good to about ±0.1%.
+ */
+export function houseEdge(r: Omit<RuleFields, "penetration">): number {
+  let e = 0.42;
+  e += ({ 1: -0.36, 2: -0.15, 4: -0.04, 6: 0, 8: 0.02 } as Record<number, number>)[r.decks] ?? 0;
+  if (r.h17) e += 0.22;
+  if (!r.das) e += 0.14;
+  if (r.surrender) e -= r.h17 ? 0.09 : 0.08;
+  if (r.enhc && !r.obo) e += 0.11;
+  if (r.doubleOn === "9-11") e += 0.09;
+  if (r.doubleOn === "10-11") e += 0.18;
+  if (r.splitHands <= 2) e += 0.05;
+  else if (r.splitHands === 3) e += 0.01;
+  if (r.resplitAces && r.splitHands > 2) e -= 0.08;
+  if (r.hitSplitAces) e -= 0.08;
+  if (r.bjPays === "6:5") e += 1.39;
+  return e;
+}
+
+export const fmtEdge = (e: number) => (e < 0 ? `−${Math.abs(e).toFixed(2)}% (player ahead)` : `${e.toFixed(2)}%`);
+
 /** Short labels describing the table rules, shown as tags. */
-export function ruleTags(s: Pick<Settings, "decks" | "h17" | "das" | "surrender" | "enhc" | "doubleOn">): string[] {
+export function ruleTags(s: Omit<RuleFields, "penetration">): string[] {
   const t = [`${s.decks} deck${s.decks > 1 ? "s" : ""}`, s.h17 ? "H17" : "S17", s.das ? "DAS" : "No DAS", s.surrender ? "Surrender" : "No surrender"];
-  if (s.enhc) t.push("No hole card");
+  if (s.enhc) t.push(s.obo ? "No hole card, original bets only" : "No hole card");
+  if (s.bjPays === "6:5") t.push("Blackjack 6:5");
+  if (s.splitHands > 2) t.push(`Resplit to ${s.splitHands}`);
+  if (s.resplitAces && s.splitHands > 2) t.push("Resplit aces");
+  if (s.hitSplitAces) t.push("Hit split aces");
   if (s.doubleOn !== "any") t.push(`Double ${s.doubleOn.replace("-", " to ")}`);
   return t;
+}
+
+// ---------------------------------------------------------------------------
+// Betting strategies: a ramp (units at TC ≤1, 2, 3, 4, 5, 6+) plus optional wonging.
+
+type BetFields = Pick<Settings, "ramp" | "wongOut" | "wongOutBelow">;
+
+export interface BetPreset {
+  id: string;
+  name: string;
+  blurb: string;
+  bet: BetFields;
+}
+
+export const BET_PRESETS: BetPreset[] = [
+  { id: "flat", name: "Flat", blurb: "One unit every hand, whatever the count", bet: { ramp: [1, 1, 1, 1, 1, 1], wongOut: false, wongOutBelow: -1 } },
+  { id: "cautious", name: "Cautious 1–4", blurb: "A gentle ramp with low variance", bet: { ramp: [1, 2, 2, 3, 4, 4], wongOut: false, wongOutBelow: -1 } },
+  { id: "standard", name: "Standard 1–8", blurb: "A typical shoe-game spread", bet: { ramp: [1, 2, 4, 6, 8, 8], wongOut: false, wongOutBelow: -1 } },
+  { id: "aggressive", name: "Aggressive 1–12", blurb: "Bets up hard at high counts", bet: { ramp: [1, 2, 4, 6, 8, 12], wongOut: false, wongOutBelow: -1 } },
+  { id: "wong", name: "Wong in and out", blurb: "Sit out below TC 0, then 1–12", bet: { ramp: [1, 2, 4, 6, 8, 12], wongOut: true, wongOutBelow: 0 } },
+];
+
+const betFits = (p: BetPreset, s: Settings) =>
+  p.bet.wongOut === s.wongOut && (!s.wongOut || p.bet.wongOutBelow === s.wongOutBelow) && p.bet.ramp.every((u, i) => u === s.ramp[i]);
+
+/** The chosen betting preset if the settings still match it, otherwise the first that matches. */
+export function matchBetPreset(s: Settings): BetPreset | undefined {
+  const chosen = BET_PRESETS.find((p) => p.id === s.betPreset);
+  if (chosen && betFits(chosen, s)) return chosen;
+  return BET_PRESETS.find((p) => betFits(p, s));
+}
+
+/** Chip denominations in dollars for a unit size: standard casino values that are whole units. */
+export function chipValues(unit: number): number[] {
+  const casino = [1, 5, 25, 100, 500, 1000, 5000].filter((d) => d >= unit && d % unit === 0).slice(0, 4);
+  return casino.length >= 2 ? casino : [unit, unit * 5, unit * 25, unit * 100];
 }
 
 const KEY = "bjt.settings.v1";

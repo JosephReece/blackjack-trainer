@@ -109,11 +109,12 @@ export function Stepper({
   );
 }
 
-export function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
+export function Chip({ active, onClick, children, title }: { active: boolean; onClick: () => void; children: ReactNode; title?: string }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      title={title}
       className={`rounded-full border px-3.5 py-1.5 text-sm transition-colors ${
         active
           ? "border-emerald-300 bg-emerald-400 font-medium text-emerald-950 shadow-md shadow-emerald-500/25"

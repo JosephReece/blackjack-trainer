@@ -5,6 +5,7 @@ import { Answer, Category, Engine, InsuranceQ, Outcome, PlayQ, Question, checkAn
 import { SoundName, sfx } from "@/lib/sound";
 import { SYSTEMS } from "@/lib/counting";
 import {
+  BET_PRESETS,
   CATEGORY_LABEL,
   EXERCISES,
   HAND_TYPES,
@@ -12,6 +13,10 @@ import {
   PRESETS,
   SessionRecord,
   Settings,
+  chipValues,
+  matchBetPreset,
+  fmtEdge,
+  houseEdge,
   matchPreset,
   ruleTags,
   clearHistory,
@@ -43,6 +48,7 @@ import { MistakeRecord, assessMistake, fmtUnits } from "@/lib/review";
 import { StatsView } from "./StatsView";
 import { ChartsPanel } from "./ChartsPanel";
 import { CardLookContext, PlayingCard } from "./PlayingCard";
+import { BetView, ChipStack, chipsFor } from "./Chips";
 import { SettingsPanel } from "./SettingsPanel";
 import { Chip, Segmented } from "./controls";
 
@@ -72,8 +78,12 @@ const emptyStats = (bank = 0): Stats => ({ score: 0, bank, units: 1, correct: 0,
 
 const CAT_LABEL = CATEGORY_LABEL as Record<Category, string>;
 
+const dollars = (n: number) => {
+  const a = Math.round(Math.abs(n) * 100) / 100;
+  return `$${a.toLocaleString(undefined, { minimumFractionDigits: Number.isInteger(a) ? 0 : 2, maximumFractionDigits: 2 })}`;
+};
 const fmtMoney = (n: number, signed = false) => {
-  const v = `$${Math.abs(Math.round(n)).toLocaleString()}`;
+  const v = dollars(n);
   if (!signed) return n < 0 ? `−${v}` : v;
   return n > 0 ? `+${v}` : n < 0 ? `−${v}` : "$0";
 };
@@ -117,6 +127,7 @@ export default function Trainer() {
   const [history, setHistory] = useState<SessionRecord[]>([]);
   const [showSettings, setShowSettings] = useState(false);
   const [showCharts, setShowCharts] = useState(false);
+  const [showBetPicker, setShowBetPicker] = useState(false);
 
   const [status, setStatus] = useState<Status>("home");
   const [phase, setPhase] = useState<Phase>("answer");
@@ -136,6 +147,8 @@ export default function Trainer() {
   );
   const [flashIdx, setFlashIdx] = useState(0);
   const [inputs, setInputs] = useState<[string, string]>(["", ""]);
+  /** chips (in dollars) placed on the betting circle for the current bet */
+  const [placed, setPlaced] = useState<number[]>([]);
   const [elapsed, setElapsed] = useState(0);
   const [decisionLeft, setDecisionLeft] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -197,6 +210,8 @@ export default function Trainer() {
   };
 
   const sessionLimitMs = s.sessionMode === "timed" ? s.sessionMinutes * 60_000 : 0;
+  // Placing chips takes longer than a play decision, so bets get extra time.
+  const limitMs = (s.decisionLimit + (q?.kind === "bet" ? s.betLeeway : 0)) * 1000;
 
   const finish = useCallback(() => {
     clearAdvance();
@@ -237,11 +252,15 @@ export default function Trainer() {
     clearAdvance();
     const e = engine.current!;
     try {
+      // The engine sizes the correct play/bet from what the player can actually afford.
+      e.bank = statsRef.current.bank;
+      e.wager = statsRef.current.units;
       const nq = e.next();
       if (nq.notice) sfx.play("shuffle");
       setQ(nq);
       setFeedback(null);
       setInputs(["", ""]);
+      setPlaced([]);
       if (nq.kind === "play" && nq.watch) {
         watchRef.current(nq);
       } else if (nq.kind === "number" && nq.flash.length) {
@@ -257,21 +276,36 @@ export default function Trainer() {
     }
   }, []);
 
-  const start = useCallback(() => {
-    if (!canStart) {
-      setError(startProblem);
-      return;
-    }
-    setError(null);
-    engine.current = new Engine(settings);
-    setStats(emptyStats(settings.bankroll));
+  const start = useCallback(
+    (override?: Settings) => {
+      const cfg = override ?? settings;
+      if (!canStart) {
+        setError(startProblem);
+        return;
+      }
+      setError(null);
+      engine.current = new Engine(cfg);
+      setStats(emptyStats(cfg.bankroll));
     const t = performance.now();
     sessionStart.current = t;
     setElapsed(0);
     setDecisionLeft(null);
-    setStatus("running");
-    nextQuestion();
-  }, [canStart, startProblem, settings, nextQuestion]);
+      setStatus("running");
+      nextQuestion();
+    },
+    [canStart, startProblem, settings, nextQuestion],
+  );
+
+  /** Sessions with betting ask for a betting strategy first. */
+  const betsInSession = (s.sessionType === "training" && s.train.bet) || (s.sessionType === "exercise" && s.exercise === "bet");
+  const requestStart = useCallback(() => {
+    if (!canStart) {
+      setError(startProblem);
+      return;
+    }
+    if (betsInSession) setShowBetPicker(true);
+    else start();
+  }, [canStart, startProblem, betsInSession, start]);
 
   const pause = useCallback(() => {
     if (status !== "running") return;
@@ -291,9 +325,9 @@ export default function Trainer() {
 
   const advance = useCallback(() => {
     const st = statsRef.current;
-    if ((s.sessionMode === "questions" && st.total >= s.sessionQuestions) || (bankroll && st.bank <= 0)) finish();
+    if ((s.sessionMode === "questions" && st.total >= s.sessionQuestions) || (bankroll && st.bank < s.unit)) finish();
     else nextQuestion();
-  }, [s.sessionMode, s.sessionQuestions, bankroll, finish, nextQuestion]);
+  }, [s.sessionMode, s.sessionQuestions, s.unit, bankroll, finish, nextQuestion]);
 
   useEffect(() => {
     nextQuestionRef.current = advance;
@@ -302,8 +336,9 @@ export default function Trainer() {
     watchRef.current = (wq) => {
       if (wq.kind !== "play") return;
       const prev = statsRef.current;
-      const outcome = engine.current!.playOut(wq, wq.answer, prev.units > 0 ? prev.units : 1);
-      const money = bankroll ? (prev.units > 0 ? outcome.net * s.unit : 0) : undefined;
+      const sitting = s.sessionType === "training" && s.train.bet && prev.units === 0;
+      const outcome = engine.current!.playOut(wq, wq.answer, sitting ? 0 : Math.max(1, prev.units));
+      const money = bankroll && !sitting ? outcome.net * s.unit : undefined;
       if (money) {
         const next = { ...prev, bank: prev.bank + money };
         statsRef.current = next;
@@ -332,9 +367,12 @@ export default function Trainer() {
       let outcome: Outcome | undefined;
       let units = prev.units;
       if (q.kind === "bet" && a !== null) units = a as number;
+      if (q.kind === "bet" && a === null && bankroll) units = Math.min(units, Math.floor(prev.bank / s.unit));
+      if (q.kind === "bet") engine.current!.sittingOut = units === 0;
       if ((q.kind === "play" || q.kind === "insurance") && (bankroll || s.sessionType === "training")) {
-        outcome = engine.current!.playOut(q, a as Action | boolean | null, prev.units > 0 ? prev.units : 1);
-        if (bankroll) money = prev.units > 0 ? outcome.net * s.unit : 0;
+        const sitting = s.sessionType === "training" && s.train.bet && prev.units === 0;
+        outcome = engine.current!.playOut(q, a as Action | boolean | null, sitting ? 0 : Math.max(1, prev.units));
+        if (bankroll) money = sitting ? 0 : outcome.net * s.unit;
       } else if (bankroll) {
         money = q.kind === "number" && !ok ? -s.unit : 0;
       }
@@ -369,6 +407,32 @@ export default function Trainer() {
     [q, phase, status, s, bankroll, advance],
   );
 
+  // ---- betting with chips ----
+  const placedUnits = placed.reduce((a, b) => a + b, 0) / s.unit;
+  const betActions = {
+    add: (v: number) => {
+      if (phase !== "answer" || q?.kind !== "bet") return;
+      sfx.play("chip");
+      setPlaced((p) => [...p, v]);
+    },
+    undo: () => setPlaced((p) => p.slice(0, -1)),
+    clear: () => setPlaced([]),
+    rebet: () => {
+      if (stats.units > 0) {
+        sfx.play("chips");
+        setPlaced(chipsFor(stats.units, s.unit));
+      }
+    },
+    sitOut: () => s.wongOut && submit(0),
+    deal: () => {
+      if (placedUnits > 0 && !(bankroll && placedUnits * s.unit > stats.bank)) submit(placedUnits);
+    },
+  };
+  const betRef = useRef(betActions);
+  useEffect(() => {
+    betRef.current = betActions;
+  });
+
   // ---- flash sequence for count drills ----
   useEffect(() => {
     if (status !== "running" || phase !== "flash" || !q || q.kind !== "number") return;
@@ -392,7 +456,7 @@ export default function Trainer() {
         return;
       }
       if (s.decisionLimit > 0 && phase === "answer") {
-        const left = s.decisionLimit * 1000 - (t - qStart.current);
+        const left = limitMs - (t - qStart.current);
         setDecisionLeft(left);
         if (left <= 0) submit(null);
       } else setDecisionLeft(null);
@@ -427,6 +491,7 @@ export default function Trainer() {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement;
       const typing = target.tagName === "INPUT" || target.tagName === "SELECT";
+      if (showBetPicker) return;
       if (e.key === "Escape" && status === "stats" && !showSettings && !showCharts) {
         setStatus("home");
         return;
@@ -442,7 +507,7 @@ export default function Trainer() {
         else if (status === "paused") resume();
         return;
       }
-      if (showSettings) return;
+      if (showSettings || showBetPicker) return;
       if (!typing && (e.key === "m" || e.key === "M")) {
         e.preventDefault();
         setSettings((x) => ({ ...x, sound: !x.sound }));
@@ -461,7 +526,10 @@ export default function Trainer() {
       }
       if (showCharts) return;
       if (status === "home" || status === "done") {
-        if (e.key === "Enter" && !typing) start();
+        if (e.key === "Enter" && !typing) {
+          if (status === "home") requestStart();
+          else start();
+        }
         return;
       }
       if (status === "paused") {
@@ -488,13 +556,23 @@ export default function Trainer() {
         if (k === "Y" || k === "I") submit(true);
         if (k === "N") submit(false);
       } else if (q.kind === "bet") {
+        const b = betRef.current;
         const n = Number(e.key);
-        if (n >= 1 && n <= q.options.length) submit(q.options[n - 1]);
+        const values = chipValues(s.unit);
+        if (n >= 1 && n <= values.length) b.add(values[n - 1]);
+        else if (e.key === "0") b.sitOut();
+        else if (e.key === "Backspace") b.undo();
+        else if (k === "X") b.clear();
+        else if (k === "R") b.rebet();
+        else if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          b.deal();
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [status, phase, q, showSettings, showCharts, pause, resume, start, advance, submit]);
+  }, [status, phase, q, showSettings, showCharts, showBetPicker, pause, resume, start, requestStart, advance, submit, s.unit]);
 
   const best = useMemo(() => history.reduce((m, h) => (h.mode === "bankroll" ? m : Math.max(m, h.score)), 0), [history]);
   const accuracy = stats.total ? Math.round((stats.correct / stats.total) * 100) : 0;
@@ -516,7 +594,7 @@ export default function Trainer() {
           setSettings={setSettings}
           canStart={canStart}
           problem={startProblem}
-          onStart={start}
+          onStart={requestStart}
           onSettings={() => setShowSettings(true)}
           onCharts={() => setShowCharts(true)}
           onStats={() => {
@@ -552,7 +630,7 @@ export default function Trainer() {
             onToggleSound={() => setSettings({ ...s, sound: !s.sound })}
           />
           {decisionLeft !== null && phase === "answer" && (
-            <div className="absolute left-0 top-0 h-0.5 bg-emerald-300/70 transition-[width] duration-100 ease-linear" style={{ width: `${Math.max(0, (decisionLeft / (s.decisionLimit * 1000)) * 100)}%` }} />
+            <div className="absolute left-0 top-0 h-0.5 bg-emerald-300/70 transition-[width] duration-100 ease-linear" style={{ width: `${Math.max(0, (decisionLeft / limitMs) * 100)}%` }} />
           )}
 
           <div className="flex flex-1 flex-col items-center justify-center gap-8 px-6 pb-10">
@@ -576,6 +654,13 @@ export default function Trainer() {
                 onAnswer={submit}
                 onSubmitNumbers={submitNumbers}
                 outcome={phase === "feedback" ? feedback?.outcome : undefined}
+                bet={{
+                  placed,
+                  lastUnits: stats.units,
+                  bank: bankroll ? stats.bank : undefined,
+                  ...betActions,
+                }}
+                wagerUnits={s.sessionType === "training" && s.train.bet ? stats.units : undefined}
               />
             )}
 
@@ -648,10 +733,27 @@ export default function Trainer() {
         />
       )}
 
+      {showBetPicker && (
+        <BetStrategyPicker
+          s={s}
+          onCancel={() => setShowBetPicker(false)}
+          onSettings={() => {
+            setShowBetPicker(false);
+            setShowSettings(true);
+          }}
+          onStart={(next) => {
+            setShowBetPicker(false);
+            setSettings(next);
+            start(next);
+          }}
+        />
+      )}
+
       {showCharts && (
         <ChartsPanel
           s={s}
           q={status === "running" || status === "paused" ? q : null}
+          onChange={setSettings}
           onClose={() => {
             setShowCharts(false);
             resume();
@@ -879,10 +981,25 @@ function QuestionView({
   onSubmitNumbers,
   outcome,
   stagger,
+  bet,
+  wagerUnits,
 }: {
   q: Question;
   s: Settings;
   stagger: number;
+  bet: {
+    placed: number[];
+    lastUnits: number;
+    bank?: number;
+    add: (v: number) => void;
+    undo: () => void;
+    clear: () => void;
+    rebet: () => void;
+    sitOut: () => void;
+    deal: () => void;
+  };
+  /** training with betting: the chips riding on this hand */
+  wagerUnits?: number;
   phase: Phase;
   flashIdx: number;
   inputs: [string, string];
@@ -951,7 +1068,7 @@ function QuestionView({
                   </div>
                   <div className="text-[11px] tabular-nums">
                     <span className="text-white/45">{h.note}</span>
-                    {s.scoreMode === "bankroll" && (
+                    {s.scoreMode === "bankroll" && wagerUnits !== 0 && (
                       <span className={`ml-2 ${h.result > 0 ? "text-emerald-300" : h.result < 0 ? "text-rose-300" : "text-white/50"}`}>
                         {fmtMoney(h.result * s.unit, true)}
                       </span>
@@ -975,7 +1092,16 @@ function QuestionView({
             </div>
           )}
         </div>
-        {outcome?.insurance !== undefined && s.scoreMode === "bankroll" && (
+        {wagerUnits !== undefined && (
+          // The betting circle in front of the player, as on a real table.
+          <div className="-mt-3 flex flex-col items-center gap-1" title="Your bet on this hand">
+            <div className="flex h-[76px] w-[76px] items-end justify-center rounded-full border-2 border-dashed border-white/25 bg-black/10 pb-[14px]">
+              {wagerUnits > 0 && <ChipStack chips={chipsFor(wagerUnits, s.unit)} unit={s.unit} size={44} />}
+            </div>
+            <span className="text-[11px] tabular-nums text-white/55">{wagerUnits > 0 ? `$${wagerUnits * s.unit}` : "Sitting out"}</span>
+          </div>
+        )}
+        {outcome?.insurance !== undefined && s.scoreMode === "bankroll" && wagerUnits !== 0 && (
           <div className="text-[11px] text-white/45">
             Insurance <span className={outcome.insurance > 0 ? "text-emerald-300" : "text-rose-300"}>{fmtMoney(outcome.insurance * s.unit, true)}</span>
           </div>
@@ -1001,28 +1127,23 @@ function QuestionView({
 
   if (q.kind === "bet") {
     return (
-      <div className={`flex flex-col items-center gap-8 ${disabled ? "pointer-events-none" : ""}`}>
-        <div className="text-xs uppercase tracking-[0.2em] text-white/40">Next bet</div>
-        {q.hidden ? (
-          <div className="text-sm text-white/60">Use your running count</div>
-        ) : (
-          <div className="scale-125">
-            <TcBadge tc={q.tc} rc={q.rc} decks={q.decksLeft} />
-          </div>
-        )}
-        <div className={`flex flex-wrap justify-center gap-2 ${disabled ? "opacity-40" : ""}`}>
-          {q.options.map((u, i) => (
-            <ActionButton
-              key={u}
-              label={u === 0 ? "Sit out" : `${u} unit${u > 1 ? "s" : ""}`}
-              sub={u === 0 ? undefined : `$${u * s.unit}`}
-              k={String(i + 1)}
-              hint={s.keyHints}
-              onClick={() => onAnswer(u)}
-            />
-          ))}
-        </div>
-      </div>
+      <BetView
+        q={q}
+        unit={s.unit}
+        placed={bet.placed}
+        lastUnits={bet.lastUnits}
+        bank={bet.bank}
+        canSitOut={s.wongOut}
+        reserve={s.keepDoubleReserve}
+        disabled={disabled}
+        keyHints={s.keyHints}
+        onAdd={bet.add}
+        onUndo={bet.undo}
+        onClear={bet.clear}
+        onRebet={bet.rebet}
+        onSitOut={bet.sitOut}
+        onDeal={bet.deal}
+      />
     );
   }
 
@@ -1130,18 +1251,9 @@ function Home({
   const training = s.sessionType === "training";
   const exercise = EXERCISES.find((e) => e.id === s.exercise)!;
   const handsMatter = training ? s.train.strategy || s.train.deviations : exercise.usesHands;
-  const t = s.train;
-  const trainingBlurb = (() => {
-    const parts: string[] = [];
-    if (t.bet) parts.push("bet each hand from your ramp");
-    if (t.strategy || t.deviations) parts.push(t.deviations ? "play each hand, using deviations at the count" : "play each hand");
-    if (t.count) parts.push(`keep the running count (checked every ${s.countCheckEvery} hands)`);
-    if (!parts.length) return "Pick what to train.";
-    const text = parts.join(", ");
-    const tail = t.count ? "" : t.deviations || t.bet ? " The true count is shown on screen." : "";
-    const watch = !t.strategy && !t.deviations ? " Hands are dealt out for you." : "";
-    return `Real hands from one shoe: ${text}.${watch}${tail}`;
-  })();
+  const bankrollMode = s.scoreMode === "bankroll";
+  // Dealing style only applies to training; bankroll training is always dealt naturally.
+  const dealingOpen = training && !bankrollMode;
   const preset = matchPreset(s);
   const label = "mb-2 text-[11px] uppercase tracking-[0.14em] text-white/40";
 
@@ -1193,7 +1305,6 @@ function Home({
                   </Chip>
                 ))}
               </div>
-              <p className="mt-2 min-h-[2.5rem] text-xs leading-relaxed text-white/45">{trainingBlurb}</p>
             </div>
             <div className={`[grid-area:1/1] ${training ? "invisible" : ""}`} aria-hidden={training}>
               <div className={label}>Drill</div>
@@ -1204,13 +1315,12 @@ function Home({
                   </Chip>
                 ))}
               </div>
-              <p className="mt-2 min-h-[2.5rem] text-xs leading-relaxed text-white/45">{exercise.blurb}</p>
             </div>
           </div>
 
           <div className={`transition-opacity ${handsMatter ? "" : "pointer-events-none opacity-35"}`}>
             <div className={label}>
-              Hands <span className="normal-case tracking-normal text-white/30">which hands to deal</span>
+              Hands
             </div>
             <div className="flex flex-wrap gap-2">
               {HAND_TYPES.map((h) => (
@@ -1224,7 +1334,12 @@ function Home({
             <div className={label}>House rules</div>
             <div className="flex flex-wrap gap-2">
               {PRESETS.map((p) => (
-                <Chip key={p.id} active={preset?.id === p.id} onClick={() => setSettings({ ...s, ...p.rules, presetId: p.id })}>
+                <Chip
+                  key={p.id}
+                  active={preset?.id === p.id}
+                  title={`${p.region}: ${p.blurb}. House edge ≈ ${fmtEdge(houseEdge(p.rules))}`}
+                  onClick={() => setSettings({ ...s, ...p.rules, presetId: p.id })}
+                >
                   {p.name}
                 </Chip>
               ))}
@@ -1235,7 +1350,7 @@ function Home({
               )}
             </div>
             <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              {[...ruleTags(s), SYSTEMS[s.system].name].map((t) => (
+              {[...ruleTags(s), `Edge ≈ ${fmtEdge(houseEdge(s))}`, SYSTEMS[s.system].name].map((t) => (
                 <span key={t} className="rounded-full bg-black/20 px-2.5 py-0.5 text-[11px] text-white/60">
                   {t}
                 </span>
@@ -1247,58 +1362,70 @@ function Home({
           </div>
         </div>
 
-        <div className="space-y-3 text-sm">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="w-24 text-white/45">Session</span>
+        {/* One label column; rows that don't apply dim rather than disappear, so nothing shifts. */}
+        <div className="grid grid-cols-[6rem_auto] items-center justify-start justify-items-start gap-x-3 gap-y-3 text-sm">
+          <span className="text-white/45">Session</span>
+          <Segmented
+            value={s.sessionMode === "endless" ? "endless" : s.sessionMode === "timed" ? `t${s.sessionMinutes}` : `q${s.sessionQuestions}`}
+            onChange={(v) => {
+              if (v === "endless") setSettings({ ...s, sessionMode: "endless" });
+              else if (v.startsWith("t")) setSettings({ ...s, sessionMode: "timed", sessionMinutes: Number(v.slice(1)) });
+              else setSettings({ ...s, sessionMode: "questions", sessionQuestions: Number(v.slice(1)) });
+            }}
+            options={[
+              { value: "endless", label: "Endless" },
+              { value: "t2", label: "2m" },
+              { value: "t5", label: "5m" },
+              { value: "t10", label: "10m" },
+              { value: "q25", label: "25" },
+              { value: "q50", label: "50" },
+              { value: "q100", label: "100" },
+            ]}
+          />
+
+          <span className="text-white/45">Per hand</span>
+          <Segmented
+            value={s.decisionLimit}
+            onChange={(v) => set("decisionLimit", v)}
+            options={[0, 2, 3, 5, 10].map((n) => ({ value: n, label: n === 0 ? "Off" : `${n}s` }))}
+          />
+
+          <span className="text-white/45">Score</span>
+          <Segmented
+            value={s.scoreMode}
+            // Points is about drilling the best decisions, so it starts on targeted hands;
+            // bankroll is about results, so its cards are always dealt naturally.
+            onChange={(v) => setSettings({ ...s, scoreMode: v, dealing: v === "points" ? "targeted" : "natural" })}
+            options={[
+              { value: "points", label: "Points" },
+              { value: "bankroll", label: "Bankroll" },
+            ]}
+          />
+
+          <span className={`text-white/45 transition-opacity ${bankrollMode ? "" : "opacity-40"}`}>Bankroll</span>
+          <div className={`transition-opacity ${bankrollMode ? "" : "pointer-events-none opacity-30"}`} aria-disabled={!bankrollMode}>
             <Segmented
-              value={s.sessionMode === "endless" ? "endless" : s.sessionMode === "timed" ? `t${s.sessionMinutes}` : `q${s.sessionQuestions}`}
-              onChange={(v) => {
-                if (v === "endless") setSettings({ ...s, sessionMode: "endless" });
-                else if (v.startsWith("t")) setSettings({ ...s, sessionMode: "timed", sessionMinutes: Number(v.slice(1)) });
-                else setSettings({ ...s, sessionMode: "questions", sessionQuestions: Number(v.slice(1)) });
-              }}
+              value={s.bankroll}
+              onChange={(v) => set("bankroll", v)}
+              options={[100, 200, 500, 1000].map((n) => ({ value: n, label: fmtMoney(n) }))}
+            />
+          </div>
+
+          <span className={`text-white/45 transition-opacity ${dealingOpen ? "" : "opacity-40"}`}>Dealing</span>
+          <div
+            className={`transition-opacity ${dealingOpen ? "" : "pointer-events-none opacity-30"}`}
+            aria-disabled={!dealingOpen}
+            title={bankrollMode ? "Bankroll sessions are always dealt naturally" : undefined}
+          >
+            <Segmented
+              value={bankrollMode ? "natural" : s.dealing}
+              onChange={(v) => set("dealing", v)}
               options={[
-                { value: "endless", label: "Endless" },
-                { value: "t2", label: "2m" },
-                { value: "t5", label: "5m" },
-                { value: "t10", label: "10m" },
-                { value: "q25", label: "25" },
-                { value: "q50", label: "50" },
-                { value: "q100", label: "100" },
+                { value: "targeted", label: "Targeted", title: "Decision hands are built to order" },
+                { value: "natural", label: "Natural", title: "Every round comes off the top of the shoe" },
               ]}
             />
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="w-24 text-white/45">Per hand</span>
-            <Segmented
-              value={s.decisionLimit}
-              onChange={(v) => set("decisionLimit", v)}
-              options={[0, 2, 3, 5, 10].map((n) => ({ value: n, label: n === 0 ? "Off" : `${n}s` }))}
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="w-24 text-white/45">Score</span>
-            <Segmented
-              value={s.scoreMode}
-              onChange={(v) => set("scoreMode", v)}
-              options={[
-                { value: "points", label: "Points" },
-                { value: "bankroll", label: "Bankroll" },
-              ]}
-            />
-            {s.scoreMode === "bankroll" && (
-              <Segmented
-                value={s.bankroll}
-                onChange={(v) => set("bankroll", v)}
-                options={[100, 200, 500, 1000].map((n) => ({ value: n, label: fmtMoney(n) }))}
-              />
-            )}
-          </div>
-          <p className="pt-1 text-xs text-white/40">
-            {s.scoreMode === "points"
-              ? "Points reward speed and streaks and are tracked against your best."
-              : `Hands are dealt out for pretend money at $${s.unit} a unit. Bet spread answers set the wager, and count mistakes cost a unit.`}
-          </p>
         </div>
 
         <div className="flex items-center gap-4">
@@ -1309,9 +1436,6 @@ function Home({
           >
             Start
           </button>
-          <span className="text-xs text-white/35">
-            or press <kbd className="rounded bg-black/25 px-1.5 py-0.5 font-sans text-white/60">Enter</kbd>
-          </span>
           {(error || problem) && <span className="text-sm text-rose-300">{error ?? problem}</span>}
         </div>
 
@@ -1342,6 +1466,117 @@ function Home({
   );
 }
 
+function BetStrategyPicker({
+  s,
+  onStart,
+  onCancel,
+  onSettings,
+}: {
+  s: Settings;
+  onStart: (next: Settings) => void;
+  onCancel: () => void;
+  onSettings: () => void;
+}) {
+  const current = matchBetPreset(s);
+  // Options: the presets, plus the user's own ramp when it isn't one of them.
+  const options: { id: string; name: string; blurb: string; bet: Pick<Settings, "ramp" | "wongOut" | "wongOutBelow"> }[] = [
+    ...BET_PRESETS,
+    ...(current ? [] : [{ id: "custom", name: "Custom", blurb: "Your own ramp from Settings", bet: { ramp: s.ramp, wongOut: s.wongOut, wongOutBelow: s.wongOutBelow } }]),
+  ];
+  const [sel, setSel] = useState(current?.id ?? "custom");
+  const choice = options.find((o) => o.id === sel) ?? options[0];
+  const go = () => onStart(choice.id === "custom" ? s : { ...s, ...choice.bet, betPreset: choice.id });
+
+  // Keys: 1–6 or arrows pick, Enter starts, Escape cancels. A ref keeps the listener current.
+  const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  useEffect(() => {
+    keyRef.current = (e: KeyboardEvent) => {
+      const n = Number(e.key);
+      if (n >= 1 && n <= options.length) setSel(options[n - 1].id);
+      else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        const i = options.findIndex((o) => o.id === sel);
+        const next = (i + (e.key === "ArrowDown" ? 1 : -1) + options.length) % options.length;
+        setSel(options[next].id);
+      } else if (e.key === "Enter") go();
+      else if (e.key === "Escape") onCancel();
+      else return;
+      e.preventDefault();
+    };
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keyRef.current(e);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const tc = ["≤1", "2", "3", "4", "5", "6+"];
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-6 backdrop-blur-[2px]" onMouseDown={onCancel}>
+      <div
+        className="w-full max-w-lg rounded-2xl border border-white/10 bg-zinc-950 p-6 text-white shadow-2xl"
+        onMouseDown={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-label="Choose a betting strategy"
+      >
+        <h2 className="text-lg font-medium">Choose your betting strategy</h2>
+        <p className="mt-1 text-xs text-white/45">
+          You&apos;ll place chips before each hand. One unit is ${s.unit}.
+        </p>
+
+        <div className="mt-5 space-y-2">
+          {options.map((o, i) => {
+            const on = o.id === sel;
+            return (
+              <button
+                key={o.id}
+                onClick={() => setSel(o.id)}
+                onDoubleClick={() => onStart(o.id === "custom" ? s : { ...s, ...o.bet, betPreset: o.id })}
+                className={`flex w-full items-center gap-4 rounded-xl border px-4 py-3 text-left transition-colors ${
+                  on ? "border-emerald-300 bg-emerald-400/15" : "border-white/10 bg-white/[0.03] hover:border-white/25"
+                }`}
+              >
+                {s.keyHints && <kbd className="rounded bg-white/10 px-1.5 font-sans text-[10px] text-white/55">{i + 1}</kbd>}
+                <div className="min-w-0 flex-1">
+                  <div className={`text-sm font-medium ${on ? "text-emerald-100" : "text-white/90"}`}>{o.name}</div>
+                  <div className="text-[11px] text-white/45">{o.blurb}</div>
+                </div>
+                <div className="flex shrink-0 gap-1">
+                  {o.bet.ramp.map((u, k) => (
+                    <div key={k} className="flex w-7 flex-col items-center rounded bg-black/30 py-0.5" title={`TC ${tc[k]}: ${u} unit${u === 1 ? "" : "s"}`}>
+                      <span className="text-[8px] text-white/35">{tc[k]}</span>
+                      <span className="text-xs tabular-nums text-white/85">{u}</span>
+                    </div>
+                  ))}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+        {choice.bet.wongOut && (
+          <p className="mt-3 text-xs text-white/45">
+            Sits out below a true count of {choice.bet.wongOutBelow > 0 ? "+" : ""}
+            {choice.bet.wongOutBelow}.
+          </p>
+        )}
+
+        <div className="mt-6 flex items-center justify-between">
+          <button onClick={onSettings} className="text-xs text-white/50 underline-offset-2 hover:text-white hover:underline">
+            Fine-tune in Settings
+          </button>
+          <div className="flex gap-2">
+            <button onClick={onCancel} className="rounded-lg border border-white/15 px-4 py-2 text-sm text-white/70 hover:bg-white/10">
+              Cancel
+            </button>
+            <button onClick={go} className="rounded-lg bg-emerald-400 px-5 py-2 text-sm font-semibold text-emerald-950 hover:bg-emerald-300">
+              Start
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Summary({
   onReview,
   s,
@@ -1365,7 +1600,7 @@ function Summary({
   const cats = Object.entries(stats.byCat) as [Category, { c: number; t: number }][];
   const bankroll = s.scoreMode === "bankroll";
   const net = stats.bank - s.bankroll;
-  const heading = bankroll ? (stats.bank <= 0 ? "Busted" : net >= 0 ? "Walked away up" : "Walked away down") : stats.score >= best && stats.score > 0 ? "New best" : "Session complete";
+  const heading = bankroll ? (stats.bank < s.unit ? "Busted" : net >= 0 ? "Walked away up" : "Walked away down") : stats.score >= best && stats.score > 0 ? "New best" : "Session complete";
   return (
     <div className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center gap-8 px-6 py-12">
       <div>

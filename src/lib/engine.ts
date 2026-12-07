@@ -1,9 +1,9 @@
-import { Card, Shoe, cardOfValue, handTotal, pick, randInt, upValue, value } from "./cards";
+import { Card, Shoe, cardOfValue, handTotal, isPair, pick, randInt, upValue, value } from "./cards";
 import { SYSTEMS, estimateDecks, initialCount, roundTc, tag } from "./counting";
-import { Deviation, FAB4, I18, INSURANCE_INDEX, correctPlay, describeDev } from "./deviations";
+import { INSURANCE_INDEX, IndexPlay, PlayLimits, chartPlay, correctPlay, describeIndex, indexPlays } from "./evDeviations";
 import { rulesOf } from "./settings";
 import type { HandType, Settings } from "./settings";
-import { ACTION_LABEL, Action, Rules, allowedFor, codeByTotal, doubleAllowed, handLabel, resolve, upLabel } from "./strategy";
+import { ACTION_LABEL, Action, Rules, allowedFor, doubleAllowed, handLabel, upLabel } from "./strategy";
 
 export type Category = HandType | "deviations" | "bet" | "count" | "truecount" | "insurance" | "countcheck";
 
@@ -26,10 +26,13 @@ export interface PlayQ extends Base {
   explain: string;
   /** training round with no decision to make: the hand is just dealt out to count */
   watch?: boolean;
+  /** natural dealing: the dealer's hole card, dealt face down (not yet counted) */
+  hole?: Card;
 }
 
 export interface InsuranceQ extends Base {
   kind: "insurance";
+  hole?: Card;
   dealer: Card;
   hand: Card[];
   others: Card[];
@@ -88,6 +91,30 @@ export class Engine {
   playsSinceCheck = 0;
   /** training: next round starts with a bet */
   private stage: "bet" | "play" = "bet";
+  /** training: the player sat out this round, so the hand is dealt for them to watch */
+  sittingOut = false;
+  /** bankroll mode: dollars available and units riding on the next hand (set before each question) */
+  bank = Infinity;
+  wager = 1;
+
+  private get bankroll() {
+    return this.s.scoreMode === "bankroll";
+  }
+
+  /** Whole units the player can still put on the table. */
+  private get budget() {
+    return this.bankroll ? Math.floor(this.bank / this.s.unit) : Infinity;
+  }
+
+  /** What a hand staked at `units` can't afford: doubling or splitting needs the stake again. */
+  private limits(units = Math.max(1, this.wager)): PlayLimits {
+    const short = this.budget < 2 * units;
+    return { noDouble: short, noSplit: short };
+  }
+
+  private canInsure(units = Math.max(1, this.wager)) {
+    return this.budget * this.s.unit >= units * this.s.unit * 1.5;
+  }
   private pendingNotice?: string;
 
   constructor(public s: Settings) {
@@ -108,6 +135,11 @@ export class Engine {
     const prev = this.s;
     this.s = next;
     if (prev.decks !== next.decks || prev.system !== next.system || prev.penetration !== next.penetration) this.reset();
+  }
+
+  /** Every round comes off the top of the shoe. Bankroll training is always dealt naturally. */
+  get natural() {
+    return this.training && (this.s.scoreMode === "bankroll" || this.s.dealing === "natural");
   }
 
   /** Training sessions deal every card from one shoe, so the count is real. */
@@ -207,13 +239,9 @@ export class Engine {
     }
   }
 
-  private deviationPool(): ("ins" | Deviation)[] {
-    const r = this.rules;
-    const h = this.s.hands;
-    const fits = (d: Deviation) => (d.pair ? h.pairs : h.hard);
-    const pool: ("ins" | Deviation)[] = [];
-    if (this.s.i18) pool.push(...I18.filter((d) => (!d.when || d.when(r)) && fits(d)));
-    if (this.s.fab4 && this.s.surrender) pool.push(...FAB4.filter(fits));
+  /** Index plays worked out from EV for these rules, limited to the hand types being practised. */
+  private deviationPool(): ("ins" | IndexPlay)[] {
+    const pool: ("ins" | IndexPlay)[] = indexPlays(this.rules).filter((d) => this.s.hands[d.type]);
     if (this.s.insurance) pool.push("ins");
     return pool;
   }
@@ -257,6 +285,9 @@ export class Engine {
     this.stage = "bet";
     this.shuffleIfNeeded(15);
     this.playsSinceCheck++;
+    // Sat out: the round is still dealt (the cards count) but there is nothing to decide.
+    if (t.bet && this.sittingOut) return this.natural ? this.naturalRound(true) : this.watchRound();
+    if (this.natural) return this.naturalRound(false);
     if (t.deviations && (!t.strategy || Math.random() < 0.35)) return this.deviationQ();
     if (t.strategy) return this.playQ(pick(this.handTypes()));
     return this.watchRound();
@@ -269,7 +300,8 @@ export class Engine {
     const others = this.others();
     const up = upValue(dealer);
     const tc = this.s.train.deviations ? this.liveTc() : undefined;
-    const res = correctPlay(hand, up, this.rules, tc, { i18: this.s.i18, fab4: this.s.fab4 && this.s.surrender });
+    const lim = this.limits();
+    const res = correctPlay(hand, up, this.rules, tc, lim);
     return {
       id: ++qid,
       kind: "play",
@@ -279,10 +311,93 @@ export class Engine {
       others,
       tc,
       showTc: false,
-      allowed: allowedActions(hand, this.rules),
+      allowed: allowedActions(hand, this.rules, lim),
       answer: res.action,
       explain: this.playExplain(hand, up, res.action),
       watch: true,
+    };
+  }
+
+  // ---------- Natural dealing ----------
+
+  /** Draw the top card face down: it joins the count only when it's turned over. */
+  private dealHidden(): Card {
+    let c = this.shoe.draw();
+    if (!c) {
+      this.reset();
+      this.pendingNotice = "Shuffle — count resets";
+      c = this.shoe.draw()!;
+    }
+    return c;
+  }
+
+  /** Whether a naturally dealt hand is one of the hand types being practised. */
+  private practising(hand: Card[]): HandType | null {
+    const h = this.s.hands;
+    const trivial = this.s.skipTrivial;
+    const { total, soft } = handTotal(hand);
+    if (isPair(hand)) return h.pairs && !(trivial && value(hand[0]) === 10) ? "pairs" : null;
+    if (soft) return h.soft && !(trivial && total >= 20) ? "soft" : null;
+    const hi = this.s.h17 && this.s.surrender ? 17 : 16;
+    return h.hard && (!trivial || (total >= 8 && total <= hi)) ? "hard" : null;
+  }
+
+  /**
+   * A round dealt off the top like a real table: you, dealer, you, then the hole card face down.
+   * Blackjacks settle at once; hands you're practising ask for a decision, the rest play out for you.
+   */
+  private naturalRound(watchOnly: boolean): PlayQ | InsuranceQ {
+    const first = this.dealFromShoe();
+    const dealer = this.dealFromShoe();
+    const hand = [first, this.dealFromShoe()];
+    const hole = this.dealHidden();
+    const others = this.others();
+    const up = upValue(dealer);
+    const t = this.s.train;
+    const playerBj = handTotal(hand).total === 21;
+    const dealerBj = handTotal([dealer, hole]).total === 21;
+    const useDev = t.deviations;
+    const tc = useDev ? this.liveTc() : undefined;
+
+    // Insurance is offered before anything else when the dealer shows an ace.
+    if (!watchOnly && up === 11 && !playerBj && useDev && this.s.insurance && this.canInsure()) {
+      const itc = this.liveTc();
+      const take = itc >= INSURANCE_INDEX;
+      return {
+        id: ++qid,
+        kind: "insurance",
+        category: "insurance",
+        dealer,
+        hand,
+        others,
+        hole,
+        tc: itc,
+        showTc: this.showLiveTc,
+        answer: take,
+        explain: `Insurance: take at TC ≥ +${INSURANCE_INDEX} (TC ${fmtSigned(itc)}) → ${take ? "Yes" : "No"}`,
+      };
+    }
+
+    const type = this.practising(hand);
+    // No decision when the round is already settled (a blackjack, or a peeked dealer blackjack).
+    const settled = playerBj || (dealerBj && !this.s.enhc);
+    const decide = !watchOnly && !settled && (t.strategy || t.deviations) && type !== null;
+    const lim = this.limits();
+    const res = correctPlay(hand, up, this.rules, tc, lim);
+    return {
+      id: ++qid,
+      kind: "play",
+      category: decide ? type! : "count",
+      dealer,
+      hand,
+      others,
+      hole,
+      tc,
+      showTc: decide && useDev && this.showLiveTc,
+      allowed: allowedActions(hand, this.rules, lim),
+      answer: res.action,
+      explain: this.playExplain(hand, up, res.action, decide && res.note ? res.note : undefined, tc),
+      watch: !decide,
     };
   }
 
@@ -327,7 +442,8 @@ export class Engine {
     const useDev = this.training && this.s.train.deviations;
     const tc = useDev ? this.liveTc() : undefined;
     const up = upValue(dealer);
-    const res = correctPlay(hand, up, this.rules, tc, { i18: this.s.i18, fab4: this.s.fab4 && this.s.surrender });
+    const lim = this.limits();
+    const res = correctPlay(hand, up, this.rules, tc, lim);
     return {
       id: ++qid,
       kind: "play",
@@ -337,9 +453,9 @@ export class Engine {
       others,
       tc,
       showTc: useDev && this.showLiveTc,
-      allowed: allowedActions(hand, this.rules),
+      allowed: allowedActions(hand, this.rules, lim),
       answer: res.action,
-      explain: this.playExplain(hand, up, res.action, res.dev ? describeDev(res.dev, res.devIndex!) : undefined, tc),
+      explain: this.playExplain(hand, up, res.action, res.note ? res.note : undefined, tc),
     };
   }
 
@@ -358,6 +474,8 @@ export class Engine {
     const dev = pick(pool);
     const spread = this.s.tcSpread;
 
+    // Can't cover the insurance half-bet: deal an ordinary hand instead.
+    if (dev === "ins" && !this.canInsure()) return this.playQ(pick(this.handTypes()) ?? "hard");
     if (dev === "ins") {
       const dealer = this.card(1);
       const hand = [this.card(randInt(2, 10)), this.card(randInt(2, 9))];
@@ -378,13 +496,15 @@ export class Engine {
       };
     }
 
-    const idx = dev.index(r);
-    const vals = dev.pair ? [10, 10] : twoCardHard(dev.total);
+    const idx = dev.index;
+    // Hard totals get a random two-card make-up; soft hands and pairs are what they are.
+    const vals = dev.type === "hard" ? twoCardHard(dev.values[0] + dev.values[1]) : dev.values;
     const dealer = this.card(dev.up === 11 ? 1 : dev.up);
     const hand = vals.map((v) => this.card(v));
     const others = this.others();
     const tc = this.live ? this.liveTc() : idx + randInt(-spread, spread);
-    const res = correctPlay(hand, dev.up, r, tc, { i18: this.s.i18, fab4: this.s.fab4 && this.s.surrender });
+    const lim = this.limits();
+    const res = correctPlay(hand, dev.up, r, tc, lim);
     return {
       id: ++qid,
       kind: "play",
@@ -394,9 +514,9 @@ export class Engine {
       others,
       tc,
       showTc: !this.live || this.showLiveTc,
-      allowed: allowedActions(hand, r),
+      allowed: allowedActions(hand, r, lim),
       answer: res.action,
-      explain: this.playExplain(hand, dev.up, res.action, res.dev ? describeDev(res.dev, res.devIndex!) : describeDev(dev, idx), tc),
+      explain: this.playExplain(hand, dev.up, res.action, res.note ?? describeIndex(dev), tc),
     };
   }
 
@@ -432,7 +552,7 @@ export class Engine {
     for (;;) {
       const { total } = handTotal(cards);
       if (total >= 21) return { cards, doubled: false };
-      const a = resolve(codeByTotal(cards, up, this.rules), {
+      const a = chartPlay(cards, up, this.rules, {
         canDouble: first && canDouble && cards.length === 2 && doubleAllowed(cards, this.rules),
         canSplit: false,
         canSurrender: false,
@@ -461,22 +581,42 @@ export class Engine {
     const dealer = [q.dealer];
     const isBj = (cards: Card[]) => cards.length === 2 && handTotal(cards).total === 21;
 
+    // Natural dealing already dealt the hole card face down; turning it over adds it to the count.
+    const turnHole = (fallback: () => Card) => {
+      if (!q.hole) return fallback();
+      this.see(q.hole);
+      return q.hole;
+    };
+
     if (q.kind === "insurance") {
-      const hole = this.drawCard();
+      const hole = turnHole(() => this.drawCard());
       dealer.push(hole);
       const insured = choice === true;
       const insurance = insured ? (value(hole) === 10 ? units : -units / 2) : 0;
       if (isBj(dealer)) {
-        const r = -units;
-        return { dealer, hands: [{ cards: q.hand, bet: units, result: r, note: "Dealer blackjack" }], insurance, net: r + insurance };
+        const r = isBj(q.hand) ? 0 : -units;
+        return { dealer, hands: [{ cards: q.hand, bet: units, result: r, note: r === 0 ? "Push, both blackjack" : "Dealer blackjack" }], insurance, net: r + insurance };
       }
-      const a = correctPlay(q.hand, up, this.rules).action;
+      const insCost = insured ? units / 2 : 0;
+      const short = this.budget < 2 * units + insCost;
+      const a = correctPlay(q.hand, up, this.rules, undefined, { noDouble: short, noSplit: short }).action;
       return this.finishHands(q.hand, a, up, dealer, units, insurance);
     }
 
     // With a peek the hole card can't make blackjack; with no hole card (European) anything goes.
-    const hole = this.s.enhc ? this.drawCard() : this.drawCard((c) => !((up === 11 && value(c) === 10) || (up === 10 && value(c) === 1)));
+    const hole = turnHole(() =>
+      this.s.enhc ? this.drawCard() : this.drawCard((c) => !((up === 11 && value(c) === 10) || (up === 10 && value(c) === 1))),
+    );
     dealer.push(hole);
+    // Naturals settle before anyone acts: blackjack pays 3:2 or 6:5 (a push against a dealer
+    // blackjack), and a peeking dealer with blackjack takes the bet straight away.
+    if (isBj(q.hand)) {
+      const result = isBj(dealer) ? 0 : units * (this.s.bjPays === "6:5" ? 1.2 : 1.5);
+      return { dealer, hands: [{ cards: q.hand, bet: units, result, note: result ? `Blackjack pays ${this.s.bjPays}` : "Push, both blackjack" }], net: result };
+    }
+    if (isBj(dealer) && !this.s.enhc) {
+      return { dealer, hands: [{ cards: q.hand, bet: units, result: -units, note: "Dealer blackjack" }], net: -units };
+    }
     if (choice === null) {
       return { dealer, hands: [{ cards: q.hand, bet: units, result: -units, note: "Too slow" }], net: -units };
     }
@@ -489,13 +629,34 @@ export class Engine {
     }
     const played: { cards: Card[]; bet: number }[] = [];
     if (a === "P") {
-      for (const c of hand) {
+      let staked = units * 2;
+      let count = 2;
+      const aces = value(hand[0]) === 1;
+      const queue = [...hand];
+      while (queue.length) {
+        const c = queue.shift()!;
         const h = [c, this.drawCard()];
-        if (value(c) === 1) played.push({ cards: h, bet: units });
-        else {
-          const r = this.autoPlay(h, up, this.s.das);
-          played.push({ cards: r.cards, bet: r.doubled ? units * 2 : units });
+        // Resplit another matching card while the table allows more hands and the bankroll covers it.
+        const resplit =
+          value(h[1]) === value(c) &&
+          count < this.s.splitHands &&
+          (!aces || this.s.resplitAces) &&
+          staked + units <= this.budget &&
+          (aces || chartPlay(h, up, this.rules) === "P");
+        if (resplit) {
+          queue.unshift(c, h[1]);
+          count++;
+          staked += units;
+          continue;
         }
+        if (aces && !this.s.hitSplitAces) {
+          played.push({ cards: h, bet: units });
+          continue;
+        }
+        // Double after split only when the bankroll covers one more stake (never on split aces).
+        const r = this.autoPlay(h, up, !aces && this.s.das && staked + units <= this.budget);
+        if (r.doubled) staked += units;
+        played.push({ cards: r.cards, bet: r.doubled ? units * 2 : units });
       }
     } else if (a === "D") {
       played.push({ cards: [...hand, this.drawCard()], bet: units * 2 });
@@ -507,8 +668,13 @@ export class Engine {
     }
 
     if (dealer.length === 2 && handTotal(dealer).total === 21) {
-      // No-hole-card blackjack: every bet on the table is lost, doubles and splits included.
-      const hands = played.map((h) => ({ ...h, result: -h.bet, note: "Dealer blackjack" }));
+      // No-hole-card blackjack: every bet on the table is lost, doubles and splits included,
+      // unless the table only takes original bets (the rest is handed back).
+      const hands = played.map((h, i) =>
+        this.s.obo
+          ? { ...h, result: i === 0 ? -units : 0, note: i === 0 ? "Dealer blackjack" : "Returned, original bets only" }
+          : { ...h, result: -h.bet, note: "Dealer blackjack" },
+      );
       return { dealer, hands, insurance: insurance || undefined, net: hands.reduce((x, h) => x + h.result, 0) + insurance };
     }
     if (played.some((h) => handTotal(h.cards).total <= 21)) this.dealerPlay(dealer);
@@ -555,7 +721,14 @@ export class Engine {
     } else {
       tc = randInt(-3, 8);
     }
-    const units = this.betFor(tc);
+    const ramp = this.betFor(tc);
+    // In bankroll mode you can't bet more than you have. Keeping a double in reserve means the bet
+    // must leave at least the same amount behind (bet ≤ half the bankroll); if even one unit can't
+    // do that, fall back to whatever you can afford.
+    const reserve = Math.floor(this.budget / 2);
+    const afford = this.s.keepDoubleReserve && reserve >= 1 ? reserve : this.budget;
+    const units = ramp === 0 ? 0 : Math.min(ramp, Math.max(1, afford));
+    const capped = units < ramp;
     return {
       id: ++qid,
       kind: "bet",
@@ -566,7 +739,9 @@ export class Engine {
       hidden,
       options: this.betOptions(),
       answer: units,
-      explain: `TC ${fmtSigned(tc)} → ${units === 0 ? "Sit out" : `${units} unit${units > 1 ? "s" : ""} ($${units * this.s.unit})`}`,
+      explain: `TC ${fmtSigned(tc)} → ${units === 0 ? "Sit out" : `${units} unit${units > 1 ? "s" : ""} ($${units * this.s.unit})`}${
+        capped ? `, capped from ${ramp} by your bankroll${this.s.keepDoubleReserve ? " (keeping enough to double)" : ""}` : ""
+      }`,
     };
   }
 
@@ -656,8 +831,10 @@ export function twoCardHard(t: number): number[] {
   return pick(opts);
 }
 
-function allowedActions(hand: Card[], r: Rules): Action[] {
+function allowedActions(hand: Card[], r: Rules, limits?: PlayLimits): Action[] {
   const a = allowedFor(hand, r);
+  if (limits?.noDouble) a.canDouble = false;
+  if (limits?.noSplit) a.canSplit = false;
   const out: Action[] = ["H", "S"];
   if (a.canDouble) out.push("D");
   if (a.canSplit) out.push("P");

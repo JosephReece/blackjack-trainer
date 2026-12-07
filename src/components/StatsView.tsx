@@ -11,7 +11,11 @@ const OLD_LABEL = CATEGORY_LABEL;
 const CAT_LABEL = CATEGORY_LABEL;
 
 const fmtDate = (d: number) => new Date(d).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-const fmtMoney = (n: number) => `${n < 0 ? "−" : n > 0 ? "+" : ""}$${Math.abs(Math.round(n)).toLocaleString()}`;
+const dollars = (n: number) => {
+  const a = Math.round(Math.abs(n) * 100) / 100;
+  return `$${a.toLocaleString(undefined, { minimumFractionDigits: Number.isInteger(a) ? 0 : 2, maximumFractionDigits: 2 })}`;
+};
+const fmtMoney = (n: number) => `${n < 0 ? "−" : n > 0 ? "+" : ""}${dollars(n)}`;
 const fmtDollars = (n: number) => `$${n < 10 ? n.toFixed(2) : Math.round(n).toLocaleString()}`;
 const pct = (c: number, t: number) => (t ? Math.round((c / t) * 100) : 0);
 const label = "mb-2 text-[11px] uppercase tracking-[0.14em] text-white/35";

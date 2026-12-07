@@ -3,7 +3,8 @@ import { doubleAllowed } from "./strategy";
 import type { Action, Rules } from "./strategy";
 
 /**
- * Expected value calculator (per unit bet) using an infinite-deck model.
+ * Expected value calculator (per unit bet). The shoe is the table's deck count with the cards
+ * already seen taken out, then treated as fixed odds for the rest of the hand.
  * Assumes the dealer has peeked and does not have blackjack.
  * Splits are one split only (no re-splitting); split aces get one card.
  */
@@ -15,13 +16,18 @@ export type Probs = number[];
  * Shoe composition approximating a Hi-Lo true count: each +1 TC means roughly one
  * extra high card (T, A) and one fewer low card (2–6) per deck remaining.
  */
-export function compositionFor(tc: number | null): Probs {
+export function compositionFor(tc: number | null, decks?: number, removed: number[] = []): Probs {
   const w = [0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 16];
   const t = tc ?? 0;
   for (let v = 2; v <= 6; v++) w[v] -= t / 10;
   w[10] += (t / 2) * 0.8;
   w[1] += (t / 2) * 0.2;
   for (let v = 1; v <= 10; v++) w[v] = Math.max(0.05, w[v]);
+  if (decks) {
+    // A finite shoe: take out the cards already seen this round (the player's and the upcard).
+    for (let v = 1; v <= 10; v++) w[v] *= decks;
+    for (const v of removed) w[v] = Math.max(0.05, w[v] - 1);
+  }
   const sum = w.reduce((a, b) => a + b, 0);
   return w.map((x) => x / sum);
 }
@@ -92,7 +98,7 @@ export interface EvContext {
   up: number;
 }
 
-function makeContext(up: number, p: Probs, rules: Rules): EvContext {
+export function makeContext(up: number, p: Probs, rules: Rules): EvContext {
   const D = dealerDist(up, p, rules.h17);
   const standMemo = new Map<number, number>();
   const stand = (t: number): number => {
@@ -149,22 +155,14 @@ export function handEvs(ctx: EvContext, hand: Card[], rules: Rules): ActionEvs {
     out.P = 2 * ev;
   }
   // No hole card: the EVs above assume no dealer blackjack. Fold it back in; the dealer's
-  // blackjack takes every bet placed, so doubles and splits lose two units.
+  // blackjack takes every bet placed, so doubles and splits lose two units (one if original bets only).
   if (rules.enhc && (ctx.up === 1 || ctx.up === 10)) {
     const pbj = ctx.up === 1 ? ctx.p[10] : ctx.p[1];
     for (const a of Object.keys(out) as Action[]) {
-      const stake = a === "D" || a === "P" ? 2 : 1;
+      const stake = (a === "D" || a === "P") && !rules.obo ? 2 : 1;
       out[a] = (1 - pbj) * out[a]! - pbj * (a === "R" ? 1 : stake);
     }
   }
-  return out;
-}
-
-/** One context per dealer upcard (2..11) for a given composition. */
-export function evTable(rules: Rules, tc: number | null): Record<number, EvContext> {
-  const p = compositionFor(tc);
-  const out: Record<number, EvContext> = {};
-  for (let up = 2; up <= 11; up++) out[up] = makeContext(up === 11 ? 1 : up, p, rules);
   return out;
 }
 

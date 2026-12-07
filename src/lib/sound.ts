@@ -3,7 +3,7 @@
  * Every sound is a few milliseconds of shaped noise or tone.
  */
 
-export type SoundName = "card" | "flip" | "chips" | "correct" | "wrong" | "win" | "shuffle" | "click";
+export type SoundName = "card" | "flip" | "chip" | "chips" | "correct" | "wrong" | "win" | "shuffle" | "click";
 
 class SoundFx {
   private ctx: AudioContext | null = null;
@@ -54,6 +54,11 @@ class SoundFx {
         break;
       case "shuffle":
         for (let i = 0; i < 14; i++) this.flick(t + i * 0.035 + Math.random() * 0.01, 2200 + Math.random() * 1600, 0.04, 0.35);
+        break;
+      case "chip":
+        // One chip set down on the felt.
+        this.ping(t, 2900 + Math.random() * 500, 0.06, 0.2);
+        this.flick(t, 5000, 0.02, 0.22);
         break;
       case "chips":
         // Clay chips: a few bright, short knocks.
