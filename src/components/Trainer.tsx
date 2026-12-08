@@ -138,6 +138,8 @@ export default function Trainer() {
   const [status, setStatus] = useState<Status>("home");
   const [phase, setPhase] = useState<Phase>("answer");
   const [q, setQ] = useState<Question | null>(null);
+  // Discard tray for the current round (kept through later decisions in the same hand).
+  const [discards, setDiscards] = useState<Question["discards"] | null>(null);
   const [stats, setStats] = useState<Stats>(emptyStats);
   const [feedback, setFeedback] = useState<{
     ok: boolean;
@@ -269,6 +271,7 @@ export default function Trainer() {
       const nq = e.next();
       if (nq.shuffled) sfx.play("shuffle");
       setQ(nq);
+      setDiscards(nq.discards ?? null);
       setFeedback(null);
       setInputs(["", ""]);
       setPlaced([]);
@@ -678,6 +681,13 @@ export default function Trainer() {
           />
           {decisionLeft !== null && phase === "answer" && (
             <div className="absolute left-0 top-0 h-0.5 bg-emerald-300/70 transition-[width] duration-100 ease-linear" style={{ width: `${Math.max(0, (decisionLeft / limitMs) * 100)}%` }} />
+          )}
+
+          {discards && status !== "paused" && (
+            // Like the tray at the dealer's right: judge decks left from it for the true count.
+            <div className="pointer-events-none absolute left-8 top-1/2 hidden -translate-y-1/2 lg:block" title="Discard tray">
+              <DiscardTray tray={discards} decks={s.decks} reveal={false} height={360} />
+            </div>
           )}
 
           <div className="flex flex-1 flex-col items-center justify-center gap-8 px-6 pb-10">
@@ -1339,8 +1349,8 @@ function QuestionView({
 }
 
 /** Side-on discard tray: the stack's height is all you get, plus a one-deck stack for scale. */
-function DiscardTray({ tray, decks, reveal }: { tray: NonNullable<NumberQ["tray"]>; decks: number; reveal: boolean }) {
-  const H = 260;
+function DiscardTray({ tray, decks, reveal, height = 260 }: { tray: NonNullable<NumberQ["tray"]>; decks: number; reveal: boolean; height?: number }) {
+  const H = height;
   const perDeck = H / decks;
   const h = (tray.played / tray.total) * H;
   // Card edges: a thin line every few pixels, like a real stack seen from the side.
@@ -1348,7 +1358,7 @@ function DiscardTray({ tray, decks, reveal }: { tray: NonNullable<NumberQ["tray"
   return (
     <div className="flex items-end gap-6">
       <div className="flex flex-col items-center gap-1.5">
-        <div className="relative w-32 rounded-b-md border-x-2 border-b-2 border-white/25 bg-black/25" style={{ height: H }}>
+        <div className="relative rounded-b-md border-x-2 border-b-2 border-white/25 bg-black/25" style={{ height: H, width: H / 2 }}>
           <div className="absolute inset-x-1 bottom-1 rounded-sm shadow-[0_-1px_0_rgba(0,0,0,0.3)]" style={{ height: Math.max(0, h - 4), background: edges }} />
           {reveal &&
             Array.from({ length: decks - 1 }, (_, i) => (
@@ -1362,7 +1372,7 @@ function DiscardTray({ tray, decks, reveal }: { tray: NonNullable<NumberQ["tray"
       </div>
       {decks > 1 && (
         <div className="flex flex-col items-center gap-1.5 opacity-70">
-          <div className="w-12 rounded-sm" style={{ height: perDeck, background: edges }} />
+          <div className="rounded-sm" style={{ height: perDeck, width: H / 5.5, background: edges }} />
           <span className="text-[11px] text-white/40">1 deck</span>
         </div>
       )}

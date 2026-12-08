@@ -14,6 +14,8 @@ interface Base {
   notice?: string;
   /** the shoe was reshuffled before this question */
   shuffled?: boolean;
+  /** training with count tracking: the discard tray as it stood before this round was dealt */
+  discards?: { played: number; total: number };
 }
 
 export interface PlayQ extends Base {
@@ -305,7 +307,13 @@ export class Engine {
     this.shuffled = false;
     const problem = this.startProblem();
     if (problem) throw new Error(problem);
+    const playedBefore = this.shoe.total - this.shoe.remaining;
     const q = this.training ? this.nextTraining() : this.nextExercise();
+    // Keeping the count yourself means judging decks left too, so show the discard tray.
+    const t = this.s.train;
+    if (this.training && t.count && (t.deviations || t.bet)) {
+      q.discards = { played: this.shuffled ? 0 : playedBefore, total: this.shoe.total };
+    }
     if (q.kind === "play" && !q.watch) {
       const close = closePlays(q.hand, upValue(q.dealer), this.rules, q.tc ?? 0, q.allowed, q.answer, this.s.leewayU);
       if (close.length) q.close = close;
