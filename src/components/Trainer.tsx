@@ -49,7 +49,7 @@ import { ACTION_ACCENT, feltVars } from "@/lib/palette";
 import { MistakeRecord, assessMistake, fmtUnits } from "@/lib/review";
 import { StatsView } from "./StatsView";
 import { ChartsPanel } from "./ChartsPanel";
-import { CardLookContext, PlayingCard } from "./PlayingCard";
+import { CardLookContext, OTHER_CARD, PlayingCard, TABLE_CARD } from "./PlayingCard";
 import { BetView, ChipStack, chipsFor } from "./Chips";
 import { SettingsPanel } from "./SettingsPanel";
 import { Chip, Segmented } from "./controls";
@@ -413,6 +413,8 @@ export default function Trainer() {
       }
 
       const mistake = ok ? undefined : assessMistake(q, a, answerLabel(q, a), correctLabel(q), rt, s);
+      // A close call is marked right but still gives up a little EV, which counts towards EV lost.
+      const near = ok && q.kind === "play" && a !== q.answer ? q.close?.find((c) => c.a === a) : undefined;
 
       const next: Stats = {
         score: prev.score + points,
@@ -425,12 +427,11 @@ export default function Trainer() {
         byCat: { ...prev.byCat, [q.category]: { c: cat.c + (ok ? 1 : 0), t: cat.t + 1 } },
         mistakes: ok ? prev.mistakes : [...prev.mistakes, mistake!],
         times: [...prev.times, rt],
-        evLost: prev.evLost + (mistake?.evLoss ?? 0),
+        evLost: prev.evLost + (mistake?.evLoss ?? 0) + (near?.gap ?? 0),
         decisions: prev.decisions + (q.kind === "play" || q.kind === "insurance" ? 1 : 0),
       };
       statsRef.current = next;
       setStats(next);
-      const near = ok && q.kind === "play" && a !== q.answer ? q.close?.find((c) => c.a === a) : undefined;
       const close = near && q.kind === "play" ? `Close call: ${ACTION_LABEL[q.answer]} is best by ${near.gap.toFixed(3)}u` : undefined;
       setFeedback({ ok, given: answerLabel(q, a), timeout: a === null, points, money, outcome, close });
       if (q.kind === "bet" && a !== null && a !== 0) sfx.play("chips");
@@ -892,7 +893,15 @@ function Hud({
             <span className="text-white/50">{stats.units === 0 ? "sitting out" : `bet ${fmtMoney(stats.units * s.unit)}`}</span>
           </>
         ) : (
-          <span className="font-medium text-white">{stats.score.toLocaleString()}</span>
+          <>
+            <span className="font-medium text-white">{stats.score.toLocaleString()}</span>
+            <span className="text-white/50" title="Expected value given up by your plays, in betting units">
+              EV lost {fmtUnits(stats.evLost)}
+            </span>
+            <span className="text-white/50" title="EV given up per hand decided">
+              {stats.decisions ? fmtUnits(stats.evLost / stats.decisions) : "0.000u"}/hand
+            </span>
+          </>
         )}
         <span className="text-white/50">
           {stats.correct}/{stats.total}
@@ -1085,7 +1094,8 @@ function QuestionView({
   onSubmitNumbers: () => void;
   outcome?: Outcome;
 }) {
-  const size = s.cardSize;
+  const size = TABLE_CARD[s.cardSize];
+  const otherSize = OTHER_CARD[s.cardSize];
   const fc = s.fourColor;
   const disabled = phase !== "answer";
   const tl = q.kind === "play" || q.kind === "insurance" ? dealTimeline(q, outcome, q.kind === "play" && !!q.watch, stagger) : null;
@@ -1109,9 +1119,9 @@ function QuestionView({
   if (q.kind === "play" || q.kind === "insurance") {
     if (!tl) return null;
     return (
-      <div className={`flex flex-col items-center gap-7 ${disabled ? "pointer-events-none" : ""}`}>
+      <div className={`flex w-full flex-col items-center gap-7 ${disabled ? "pointer-events-none" : ""}`}>
         <div className="flex flex-col items-center gap-1">
-          <div className="flex gap-2">
+          <div className="flex max-w-full flex-wrap justify-center gap-2 px-4">
             {outcome ? (
               outcome.dealer.map((c, i) => <PlayingCard key={i} card={c} size={size} fourColor={fc} {...animProps(tl.dealer[i])} />)
             ) : (
@@ -1124,19 +1134,19 @@ function QuestionView({
           {outcome && <div className="text-[11px] text-white/40">Dealer {handValueLabel(outcome.dealer)}</div>}
         </div>
         <div className="flex h-8 items-center">{q.showTc && q.tc !== undefined && <TcBadge tc={q.tc} />}</div>
-        <div className="flex items-end gap-10">
+        <div className="flex max-w-full flex-wrap items-end justify-center gap-x-10 gap-y-4 px-4">
           {q.others.length > 0 && (
             <div className="flex gap-1 opacity-80">
               {q.others.slice(0, Math.ceil(q.others.length / 2)).map((c, i) => (
-                <PlayingCard key={i} card={c} size="sm" fourColor={fc} {...animProps(tl.others[i])} />
+                <PlayingCard key={i} card={c} size={otherSize} fourColor={fc} {...animProps(tl.others[i])} />
               ))}
             </div>
           )}
           {outcome ? (
-            <div className="flex items-end gap-8">
+            <div className="flex max-w-full flex-wrap items-end justify-center gap-8">
               {outcome.hands.map((h, hi) => (
                 <div key={hi} className="flex flex-col items-center gap-1.5">
-                  <div className="flex gap-1.5">
+                  <div className="flex max-w-full flex-wrap justify-center gap-1.5">
                     {h.cards.map((c, i) => (
                       <PlayingCard key={i} card={c} size={size} fourColor={fc} {...animProps(tl.hands[hi]?.[i])} />
                     ))}
@@ -1154,10 +1164,10 @@ function QuestionView({
             </div>
           ) : q.kind === "play" && q.step && q.step.hands.length > 1 ? (
             // Split hands side by side; the one being decided is lit.
-            <div className="flex items-end gap-8">
+            <div className="flex max-w-full flex-wrap items-end justify-center gap-8">
               {q.step.hands.map((h, hi) => (
                 <div key={hi} className={`flex flex-col items-center gap-1.5 transition-opacity ${hi === q.step!.active ? "" : "opacity-40"}`}>
-                  <div className="flex gap-1.5">
+                  <div className="flex max-w-full flex-wrap justify-center gap-1.5">
                     {h.map((c, i) => (
                       <PlayingCard key={i} card={c} size={size} fourColor={fc} {...animProps(tl.hands[hi]?.[i])} />
                     ))}
@@ -1167,7 +1177,7 @@ function QuestionView({
               ))}
             </div>
           ) : (
-            <div className="flex gap-1.5">
+            <div className="flex max-w-full flex-wrap justify-center gap-1.5">
               {q.hand.map((c, i) => (
                 <PlayingCard key={i} card={c} size={size} fourColor={fc} {...animProps(tl.hands[0]?.[i])} />
               ))}
@@ -1176,7 +1186,7 @@ function QuestionView({
           {q.others.length > 1 && (
             <div className="flex gap-1 opacity-80">
               {q.others.slice(Math.ceil(q.others.length / 2)).map((c, i) => (
-                <PlayingCard key={i} card={c} size="sm" fourColor={fc} {...animProps(tl.others[i + Math.ceil(q.others.length / 2)])} />
+                <PlayingCard key={i} card={c} size={otherSize} fourColor={fc} {...animProps(tl.others[i + Math.ceil(q.others.length / 2)])} />
               ))}
             </div>
           )}
@@ -1243,7 +1253,7 @@ function QuestionView({
       <div className="flex flex-col items-center gap-6">
         <div key={flashIdx} className="flex gap-2">
           {group.map((c, i) => (
-            <PlayingCard key={i} card={c} size={size === "sm" ? "md" : "lg"} fourColor={fc} className="anim-flash" style={{ animationDelay: `${i * 40}ms` }} />
+            <PlayingCard key={i} card={c} size={size} fourColor={fc} className="anim-flash" style={{ animationDelay: `${i * 40}ms` }} />
           ))}
         </div>
         <div className="text-xs tabular-nums text-white/30">
@@ -1527,8 +1537,8 @@ function Home({
               value={bankrollMode ? "natural" : s.dealing}
               onChange={(v) => set("dealing", v)}
               options={[
-                { value: "targeted", label: "Targeted", title: "Decision hands are built to order" },
-                { value: "natural", label: "Natural", title: "Every round comes off the top of the shoe" },
+                { value: "targeted", label: "Targeted", title: "Deals the hand types you picked to practise, so every round is a decision" },
+                { value: "natural", label: "Natural", title: "Deals straight from the shoe like a real table, so some rounds need no decision" },
               ]}
             />
           </div>
@@ -1571,35 +1581,22 @@ function Home({
           <button
             onClick={onStart}
             disabled={!canStart}
-            className="rounded-xl bg-emerald-400 px-8 py-3 text-sm font-semibold text-emerald-950 shadow-lg shadow-emerald-500/30 hover:bg-emerald-300 disabled:opacity-30"
+            className="flex items-center gap-2 rounded-xl bg-emerald-400 px-8 py-3 text-sm font-semibold text-emerald-950 shadow-lg shadow-emerald-500/30 hover:bg-emerald-300 disabled:opacity-30"
           >
+            <Play size={15} fill="currentColor" />
             Start
+          </button>
+          <button
+            onClick={onStats}
+            title={history.length ? `${history.length} sessions, best ${best.toLocaleString()} pts` : "No sessions yet"}
+            className="flex items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-5 py-3 text-sm font-medium text-white/75 hover:border-white/30 hover:text-white"
+          >
+            <BarChart3 size={15} />
+            Stats
           </button>
           {(error || problem) && <span className="text-sm text-rose-300">{error ?? problem}</span>}
         </div>
 
-        {history.length > 0 && (
-          <div className="text-xs text-white/45">
-            <div className="mb-2 flex items-center gap-5">
-              <span>Best {best.toLocaleString()} pts</span>
-              <span>{history.length} sessions</span>
-              <button onClick={onStats} className="text-white/65 underline-offset-2 hover:text-white hover:underline">
-                Stats and reviews
-              </button>
-            </div>
-            <div className="space-y-1">
-              {history.slice(0, 4).map((h) => (
-                <div key={h.date} className="flex gap-4 tabular-nums">
-                  <span className="w-28">
-                    {new Date(h.date).toLocaleDateString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
-                  </span>
-                  <span className="w-20">{h.mode === "bankroll" ? fmtMoney(h.net ?? 0, true) : `${h.score.toLocaleString()} pts`}</span>
-                  <span className="w-10">{Math.round((h.correct / h.total) * 100)}%</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );

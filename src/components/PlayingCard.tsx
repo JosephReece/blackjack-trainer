@@ -9,7 +9,12 @@ import { CARD_BACKS, CardBack, CardFace, BackPattern } from "@/lib/palette";
  * so a card looks identical at every size: only the outer width changes.
  * Cards are 5:7, so the full height is 140cqw.
  */
-const WIDTH = { xs: "w-9", sm: "w-14", md: "w-20", lg: "w-28" };
+const WIDTH = { xs: "w-9", sm: "w-14", md: "w-20", lg: "w-28", xl: "w-36", "2xl": "w-44" };
+
+/** Table card size for each Card size setting (S is the old large). */
+export const TABLE_CARD: Record<"sm" | "md" | "lg", CardSize> = { sm: "lg", md: "xl", lg: "2xl" };
+/** Other players' cards, smaller beside yours. */
+export const OTHER_CARD: Record<"sm" | "md" | "lg", CardSize> = { sm: "sm", md: "md", lg: "md" };
 
 export type CardSize = keyof typeof WIDTH;
 

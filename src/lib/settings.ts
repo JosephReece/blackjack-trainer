@@ -148,7 +148,7 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  v: 4,
+  v: 5,
   sessionType: "training",
   train: { strategy: true, deviations: false, count: false, bet: false },
   exercise: "flash",
@@ -168,14 +168,14 @@ export const DEFAULT_SETTINGS: Settings = {
   penetration: 0.75,
   presetId: "grosvenor",
 
-  skipTrivial: true,
-  leewayU: 0.01,
+  skipTrivial: false,
+  leewayU: 0.005,
   multiCard: false,
 
   insurance: true,
   tcSpread: 3,
-  devMin: -5,
-  devMax: 8,
+  devMin: -1,
+  devMax: 5,
 
   system: "hilo",
   rounding: "floor",
@@ -212,7 +212,7 @@ export const DEFAULT_SETTINGS: Settings = {
   pauseOnMistake: true,
   showExplanations: true,
   keyHints: true,
-  cardSize: "md",
+  cardSize: "sm",
   fourColor: false,
 
   sound: true,
@@ -486,6 +486,11 @@ export function loadSettings(): Settings {
     if (s.v < 4) {
       s.otherCards = 0;
       s.v = 4;
+    }
+    // Card sizes moved up: the old large is the new small, with two bigger sizes above it.
+    if (s.v < 5) {
+      s.cardSize = "sm";
+      s.v = 5;
     }
     delete s.drills;
     delete s.exercises;
