@@ -1,10 +1,11 @@
 name: Pages
 
-# Publishes the web version of the trainer to GitHub Pages on every push to main.
+# Publishes the web version of the trainer to GitHub Pages with each release (a v* tag push,
+# the same trigger as the desktop builds), or by hand from the Actions tab.
 # Same static export as the desktop app, served from /blackjack-trainer.
 on:
   push:
-    branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
