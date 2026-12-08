@@ -326,9 +326,6 @@ export function SettingsPanel({
                 <Stepper value={s.wongOutBelow} min={-5} max={5} onChange={(v) => set("wongOutBelow", v)} format={(v) => `TC < ${v > 0 ? "+" : ""}${v}`} />
               </div>
             </Row>
-            <Row label="Show running count + decks" hint={balanced ? "Convert to TC yourself" : "Balanced systems only"}>
-              <Toggle value={s.betShowRc} onChange={(v) => set("betShowRc", v)} disabled={!balanced} />
-            </Row>
           </Section>
 
           <Section

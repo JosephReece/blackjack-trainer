@@ -8,7 +8,7 @@ export type HandType = "hard" | "soft" | "pairs";
 /** A session is either table training (play real hands) or a single focused exercise. */
 export type SessionType = "training" | "exercise";
 export type TrainAspect = "strategy" | "deviations" | "count" | "bet";
-export type ExerciseId = "flash" | "truecount" | "deviations" | "bet" | "strategy" | "decks" | "duel";
+export type ExerciseId = "flash" | "truecount" | "decks" | "duel";
 
 export const TRAIN_ASPECTS: { id: TrainAspect; label: string; usesHands: boolean }[] = [
   { id: "strategy", label: "Basic strategy", usesHands: true },
@@ -17,14 +17,12 @@ export const TRAIN_ASPECTS: { id: TrainAspect; label: string; usesHands: boolean
   { id: "bet", label: "Bet spread", usesHands: false },
 ];
 
-export const EXERCISES: { id: ExerciseId; label: string; blurb: string; usesHands: boolean }[] = [
-  { id: "flash", label: "Card flash", blurb: "Cards flash past at speed, then enter the running count.", usesHands: false },
-  { id: "truecount", label: "True count", blurb: "Convert a running count and decks left into a true count.", usesHands: false },
-  { id: "deviations", label: "Deviations", blurb: "Index plays at a given true count.", usesHands: true },
-  { id: "bet", label: "Bet spread", blurb: "Pick the bet for a true count from your ramp.", usesHands: false },
-  { id: "strategy", label: "Flashcards", blurb: "Rapid-fire basic strategy spots with no hand played out.", usesHands: true },
-  { id: "decks", label: "Discard tray", blurb: "Judge how many decks are left from the height of the discard tray.", usesHands: false },
-  { id: "duel", label: "EV duel", blurb: "Two spots side by side: pick the one that's worth more to you.", usesHands: false },
+/** Drills are only for skills training can't practise on its own (strategy, deviations and bets live there). */
+export const EXERCISES: { id: ExerciseId; label: string; blurb: string }[] = [
+  { id: "flash", label: "Card flash", blurb: "Cards flash past at speed, then enter the running count." },
+  { id: "truecount", label: "True count", blurb: "Convert a running count and decks left into a true count." },
+  { id: "decks", label: "Discard tray", blurb: "Judge how many decks are left from the height of the discard tray." },
+  { id: "duel", label: "EV duel", blurb: "Two spots side by side: pick the one that's worth more to you." },
 ];
 
 export const HAND_TYPES: { id: HandType; label: string }[] = [
@@ -113,7 +111,6 @@ export interface Settings {
   betLeeway: number;
   /** bankroll mode: cap bets at half the bankroll so a double or split is always covered */
   keepDoubleReserve: boolean;
-  betShowRc: boolean;
 
   // Scoring
   scoreMode: ScoreMode;
@@ -199,7 +196,6 @@ export const DEFAULT_SETTINGS: Settings = {
   betPreset: "aggressive",
   betLeeway: 3,
   keepDoubleReserve: false,
-  betShowRc: false,
 
   scoreMode: "points",
   dealing: "targeted",
@@ -496,6 +492,9 @@ export function loadSettings(): Settings {
       s.cardSize = "sm";
       s.v = 5;
     }
+    // Flashcards, deviations and bet spread drills were folded into training.
+    if (!EXERCISES.some((e) => e.id === s.exercise)) s.exercise = DEFAULT_SETTINGS.exercise;
+    delete s.betShowRc;
     delete s.drills;
     delete s.exercises;
     delete s.countDuringPlay;

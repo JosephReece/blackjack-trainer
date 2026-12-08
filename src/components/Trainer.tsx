@@ -203,7 +203,7 @@ export default function Trainer() {
       return ["Training", ...aspects.map((a) => a.label), ...(usesHands ? hands : [])];
     }
     const ex = EXERCISES.find((e) => e.id === s.exercise)!;
-    return [ex.label, ...(ex.usesHands ? hands : [])];
+    return [ex.label];
   }, [s.sessionType, s.train, s.exercise, s.hands]);
   const startProblem = useMemo(() => new Engine(s).startProblem(), [s]);
   const canStart = startProblem === null;
@@ -310,7 +310,7 @@ export default function Trainer() {
   );
 
   /** Sessions with betting ask for a betting strategy first. */
-  const betsInSession = (s.sessionType === "training" && s.train.bet) || (s.sessionType === "exercise" && s.exercise === "bet");
+  const betsInSession = s.sessionType === "training" && s.train.bet;
   const requestStart = useCallback(() => {
     if (!canStart) {
       setError(startProblem);
@@ -905,7 +905,7 @@ function Hud({
           <>
             <span className="font-medium text-white">{stats.score.toLocaleString()}</span>
             {/* EV lost only means something when you're deciding how to play hands. */}
-            {(s.sessionType === "training" ? s.train.strategy || s.train.deviations : s.exercise === "strategy" || s.exercise === "deviations") && (
+            {(s.sessionType === "training" && (s.train.strategy || s.train.deviations)) && (
               <>
                 <span className="text-white/50" title="Expected value given up by your plays, in betting units">
                   EV lost {fmtUnits(stats.evLost)}
@@ -1448,8 +1448,7 @@ function Home({
 }) {
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setSettings({ ...s, [k]: v });
   const training = s.sessionType === "training";
-  const exercise = EXERCISES.find((e) => e.id === s.exercise)!;
-  const handsMatter = training ? s.train.strategy || s.train.deviations : exercise.usesHands;
+  const handsMatter = training && (s.train.strategy || s.train.deviations);
   const bankrollMode = s.scoreMode === "bankroll";
   // Dealing style only applies to training; bankroll training is always dealt naturally.
   const dealingOpen = training && !bankrollMode;

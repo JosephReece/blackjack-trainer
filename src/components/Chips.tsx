@@ -133,7 +133,7 @@ export function BetView({
           <div className="text-sm text-white/60">Use your running count</div>
         ) : (
           <div className="rounded-full border border-white/15 bg-black/20 px-4 py-1 text-sm tabular-nums text-white/85">
-            {q.rc !== undefined && q.decksLeft !== undefined ? `RC ${fmtSigned(q.rc)} with ${q.decksLeft} decks left` : `TC ${fmtSigned(q.tc)}`}
+            {`TC ${fmtSigned(q.tc)}`}
           </div>
         )}
       </div>

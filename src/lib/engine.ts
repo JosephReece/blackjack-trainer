@@ -64,8 +64,6 @@ export interface InsuranceQ extends Base {
 export interface BetQ extends Base {
   kind: "bet";
   tc: number;
-  rc?: number;
-  decksLeft?: number;
   hidden: boolean;
   options: number[];
   answer: number;
@@ -288,10 +286,6 @@ export class Engine {
       return null;
     }
     switch (this.s.exercise) {
-      case "strategy":
-        return hands ? null : "Pick a hand type.";
-      case "deviations":
-        return this.deviationPool().length ? null : "No deviations match these hands and settings.";
       case "truecount":
         return this.balanced ? null : `${SYSTEMS[this.s.system].name} is unbalanced, so there's no true count to convert.`;
       default:
@@ -330,12 +324,6 @@ export class Engine {
         return this.countQ();
       case "truecount":
         return this.trueCountQ();
-      case "deviations":
-        return this.deviationQ();
-      case "bet":
-        return this.betQ();
-      case "strategy":
-        return this.playQ(pick(this.handTypes()));
       case "decks":
         return this.trayQ();
       case "duel":
@@ -844,21 +832,8 @@ export class Engine {
   }
 
   private betQ(): BetQ {
-    let tc: number;
-    let rc: number | undefined;
-    let decksLeft: number | undefined;
-    const hidden = this.training && this.s.train.count;
-    if (this.training) {
-      tc = this.liveTc();
-    } else if (this.s.betShowRc && this.balanced) {
-      const step = this.s.deckStep;
-      const steps = Math.max(1, Math.round(this.s.decks / step));
-      decksLeft = randInt(1, steps) * step;
-      rc = randInt(Math.round(-3 * decksLeft), Math.round(8 * decksLeft));
-      tc = roundTc(rc / decksLeft, this.s.rounding);
-    } else {
-      tc = randInt(-3, 8);
-    }
+    const tc = this.liveTc();
+    const hidden = this.s.train.count;
     const ramp = this.betFor(tc);
     // In bankroll mode you can't bet more than you have. Keeping a double in reserve means the bet
     // must leave at least the same amount behind (bet ≤ half the bankroll); if even one unit can't
@@ -872,8 +847,6 @@ export class Engine {
       kind: "bet",
       category: "bet",
       tc,
-      rc,
-      decksLeft,
       hidden,
       options: this.betOptions(),
       answer: units,
