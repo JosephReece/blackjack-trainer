@@ -75,6 +75,17 @@ export function assessMistake(q: Question, a: Answer | null, given: string, corr
     return { ...base, situation: `Bet at TC ${fmtSigned(q.tc)}`, tc: q.tc, evLoss, note };
   }
 
+  if (q.kind === "duel") {
+    const [x, y] = q.spots;
+    return { ...base, situation: `${handLabel(x.hand)} v ${upLabel(upValue(x.dealer))} or ${handLabel(y.hand)} v ${upLabel(upValue(y.dealer))}` };
+  }
+
+  if (q.tray) {
+    const left = (q.tray.total - q.tray.played) / 52;
+    const off = a === null ? undefined : (a as number) - left;
+    return { ...base, situation: "Discard tray", note: off === undefined ? undefined : `off by ${fmtSigned(Math.round(off * 100) / 100)} decks` };
+  }
+
   // Number questions (running count / true count).
   const [x, y] = Array.isArray(a) ? a : [a as number | null, undefined];
   let note: string | undefined;
@@ -103,6 +114,8 @@ export type ErrorType =
   | "Bet sizing"
   | "Running count"
   | "True count"
+  | "Deck estimation"
+  | "Spot value"
   | "Too slow";
 
 export function errorType(m: MistakeRecord): ErrorType {
@@ -111,6 +124,8 @@ export function errorType(m: MistakeRecord): ErrorType {
   if (m.cat === "bet") return "Bet sizing";
   if (m.cat === "count" || m.cat === "countcheck") return "Running count";
   if (m.cat === "truecount") return "True count";
+  if (m.cat === "decks") return "Deck estimation";
+  if (m.cat === "duel") return "Spot value";
   if (m.cat === "deviations") return "Deviation";
   const { ga, ca } = m;
   if (ca === "D") return "Missed double";

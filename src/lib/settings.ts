@@ -8,7 +8,7 @@ export type HandType = "hard" | "soft" | "pairs";
 /** A session is either table training (play real hands) or a single focused exercise. */
 export type SessionType = "training" | "exercise";
 export type TrainAspect = "strategy" | "deviations" | "count" | "bet";
-export type ExerciseId = "flash" | "truecount" | "deviations" | "bet" | "strategy";
+export type ExerciseId = "flash" | "truecount" | "deviations" | "bet" | "strategy" | "decks" | "duel";
 
 export const TRAIN_ASPECTS: { id: TrainAspect; label: string; usesHands: boolean }[] = [
   { id: "strategy", label: "Basic strategy", usesHands: true },
@@ -23,6 +23,8 @@ export const EXERCISES: { id: ExerciseId; label: string; blurb: string; usesHand
   { id: "deviations", label: "Deviations", blurb: "Index plays at a given true count.", usesHands: true },
   { id: "bet", label: "Bet spread", blurb: "Pick the bet for a true count from your ramp.", usesHands: false },
   { id: "strategy", label: "Flashcards", blurb: "Rapid-fire basic strategy spots with no hand played out.", usesHands: true },
+  { id: "decks", label: "Discard tray", blurb: "Judge how many decks are left from the height of the discard tray.", usesHands: false },
+  { id: "duel", label: "EV duel", blurb: "Two spots side by side: pick the one that's worth more to you.", usesHands: false },
 ];
 
 export const HAND_TYPES: { id: HandType; label: string }[] = [
@@ -43,6 +45,8 @@ export const CATEGORY_LABEL: Record<string, string> = {
   truecount: "True count",
   insurance: "Insurance",
   countcheck: "Count check",
+  decks: "Discard tray",
+  duel: "EV duel",
 };
 
 export type ScoreMode = "points" | "bankroll";
@@ -178,7 +182,7 @@ export const DEFAULT_SETTINGS: Settings = {
   devMax: 5,
 
   system: "hilo",
-  rounding: "floor",
+  rounding: "round",
   deckStep: 0.5,
   flashCards: 12,
   flashSpeed: 700,

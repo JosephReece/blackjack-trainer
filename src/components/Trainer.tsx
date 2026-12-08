@@ -1,7 +1,7 @@
 "use client";
 
 import { ReactNode, RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Answer, Category, Engine, InsuranceQ, Outcome, PlayQ, PlaySteps, Question, checkAnswer, decksLeftLabel, fmtSigned } from "@/lib/engine";
+import { Answer, Category, DuelQ, DuelSpot, Engine, InsuranceQ, NumberQ, Outcome, PlayQ, PlaySteps, Question, checkAnswer, decksLeftLabel, fmtDecks, fmtEv, fmtSigned } from "@/lib/engine";
 import { SoundName, sfx } from "@/lib/sound";
 import { SYSTEMS } from "@/lib/counting";
 import type { SystemId } from "@/lib/counting";
@@ -112,6 +112,8 @@ function answerLabel(q: Question, a: Answer | null): string {
   if (q.kind === "play") return ACTION_LABEL[a as Action];
   if (q.kind === "insurance") return a ? "Insure" : "No insurance";
   if (q.kind === "bet") return a === 0 ? "Sit out" : `${a} units`;
+  if (q.kind === "duel") return a === 0 ? "Left spot" : "Right spot";
+  if (q.tray) return `${fmtDecks(a as number)} decks`;
   const [x, y] = Array.isArray(a) ? a : [a as number];
   return y === undefined ? fmtSigned(x) : `${fmtSigned(x)} / TC ${fmtSigned(y)}`;
 }
@@ -120,6 +122,8 @@ function correctLabel(q: Question): string {
   if (q.kind === "play") return ACTION_LABEL[q.answer];
   if (q.kind === "insurance") return q.answer ? "Insure" : "No insurance";
   if (q.kind === "bet") return q.answer === 0 ? "Sit out" : `${q.answer} units`;
+  if (q.kind === "duel") return q.answer === 0 ? "Left spot" : "Right spot";
+  if (q.tray) return `${fmtDecks(q.answer)} decks`;
   return q.second ? `${fmtSigned(q.answer)} / TC ${fmtSigned(q.second.answer)}` : fmtSigned(q.answer);
 }
 
@@ -409,7 +413,7 @@ export default function Trainer() {
         }
         if (bankroll && outcome) money = sitting ? 0 : outcome.net * s.unit;
       } else if (bankroll) {
-        money = q.kind === "number" && !ok ? -s.unit : 0;
+        money = (q.kind === "number" || q.kind === "duel") && !ok ? -s.unit : 0;
       }
 
       const mistake = ok ? undefined : assessMistake(q, a, answerLabel(q, a), correctLabel(q), rt, s);
@@ -438,7 +442,9 @@ export default function Trainer() {
       sfx.play(ok ? "correct" : "wrong", q.kind === "bet" ? 120 : 0);
       setPhase("feedback");
 
-      const base = outcome ? Math.max(1600, s.autoAdvanceMs) : s.autoAdvanceMs;
+      // Minigames reveal something worth a look (EVs, deck lines), so give it a moment.
+      const reveals = q.kind === "duel" || (q.kind === "number" && !!q.tray);
+      const base = outcome ? Math.max(1600, s.autoAdvanceMs) : reveals ? Math.max(1400, s.autoAdvanceMs) : s.autoAdvanceMs;
       const delay = ok ? base : s.pauseOnMistake ? -1 : Math.max(1500, base);
       if (delay >= 0) advanceTimer.current = setTimeout(advance, delay);
     },
@@ -593,6 +599,9 @@ export default function Trainer() {
       } else if (q.kind === "insurance") {
         if (k === "Y" || k === "I") submit(true);
         if (k === "N") submit(false);
+      } else if (q.kind === "duel") {
+        if (e.key === "1" || e.key === "ArrowLeft") submit(0);
+        if (e.key === "2" || e.key === "ArrowRight") submit(1);
       } else if (q.kind === "bet") {
         const b = betRef.current;
         const n = Number(e.key);
@@ -895,12 +904,17 @@ function Hud({
         ) : (
           <>
             <span className="font-medium text-white">{stats.score.toLocaleString()}</span>
-            <span className="text-white/50" title="Expected value given up by your plays, in betting units">
-              EV lost {fmtUnits(stats.evLost)}
-            </span>
-            <span className="text-white/50" title="EV given up per hand decided">
-              {stats.decisions ? fmtUnits(stats.evLost / stats.decisions) : "0.000u"}/hand
-            </span>
+            {/* EV lost only means something when you're deciding how to play hands. */}
+            {(s.sessionType === "training" ? s.train.strategy || s.train.deviations : s.exercise === "strategy" || s.exercise === "deviations") && (
+              <>
+                <span className="text-white/50" title="Expected value given up by your plays, in betting units">
+                  EV lost {fmtUnits(stats.evLost)}
+                </span>
+                <span className="text-white/50" title="EV given up per hand decided">
+                  {stats.decisions ? fmtUnits(stats.evLost / stats.decisions) : "0.000u"}/hand
+                </span>
+              </>
+            )}
           </>
         )}
         <span className="text-white/50">
@@ -1246,6 +1260,8 @@ function QuestionView({
     );
   }
 
+  if (q.kind === "duel") return <DuelView q={q} s={s} phase={phase} onAnswer={onAnswer} />;
+
   // number question
   if (phase === "flash") {
     const group = q.flash.slice(flashIdx, flashIdx + s.flashGroup);
@@ -1274,6 +1290,7 @@ function QuestionView({
         onSubmitNumbers();
       }}
     >
+      {q.tray && <DiscardTray tray={q.tray} decks={s.decks} reveal={phase === "feedback"} />}
       <div className="text-center">
         <div className="text-xl text-white/85">{q.prompt}</div>
         {q.sub && <div className="mt-1 text-sm text-white/45">{q.sub}</div>}
@@ -1318,6 +1335,89 @@ function QuestionView({
         </button>
       )}
     </form>
+  );
+}
+
+/** Side-on discard tray: the stack's height is all you get, plus a one-deck stack for scale. */
+function DiscardTray({ tray, decks, reveal }: { tray: NonNullable<NumberQ["tray"]>; decks: number; reveal: boolean }) {
+  const H = 260;
+  const perDeck = H / decks;
+  const h = (tray.played / tray.total) * H;
+  // Card edges: a thin line every few pixels, like a real stack seen from the side.
+  const edges = "repeating-linear-gradient(to top, rgba(255,255,255,0.92) 0 2px, rgba(180,180,180,0.9) 2px 3px)";
+  return (
+    <div className="flex items-end gap-6">
+      <div className="flex flex-col items-center gap-1.5">
+        <div className="relative w-32 rounded-b-md border-x-2 border-b-2 border-white/25 bg-black/25" style={{ height: H }}>
+          <div className="absolute inset-x-1 bottom-1 rounded-sm shadow-[0_-1px_0_rgba(0,0,0,0.3)]" style={{ height: Math.max(0, h - 4), background: edges }} />
+          {reveal &&
+            Array.from({ length: decks - 1 }, (_, i) => (
+              // Marked in decks left, which is what was asked.
+              <div key={i} className="absolute inset-x-0 z-10 border-t-2 border-dashed border-amber-500" style={{ bottom: (i + 1) * perDeck }}>
+                <span className="absolute -right-6 -top-2.5 text-[11px] tabular-nums text-amber-200">{decks - i - 1}</span>
+              </div>
+            ))}
+        </div>
+        <span className="text-[11px] text-white/40">Discards</span>
+      </div>
+      {decks > 1 && (
+        <div className="flex flex-col items-center gap-1.5 opacity-70">
+          <div className="w-12 rounded-sm" style={{ height: perDeck, background: edges }} />
+          <span className="text-[11px] text-white/40">1 deck</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** EV duel: two spots, tap the one worth more. Feedback shows each spot's best play and EV. */
+function DuelView({ q, s, phase, onAnswer }: { q: DuelQ; s: Settings; phase: Phase; onAnswer: (a: Answer) => void }) {
+  // Two spots have to fit side by side, so a step smaller than the table cards.
+  const size = s.cardSize === "lg" ? "lg" : "md";
+  const reveal = phase === "feedback";
+  const spot = (x: DuelSpot, i: 0 | 1) => (
+    <button
+      key={i}
+      disabled={phase !== "answer"}
+      onClick={() => onAnswer(i)}
+      className={`group flex min-w-44 flex-col items-center gap-4 rounded-2xl border px-6 py-5 transition-colors ${
+        reveal
+          ? q.answer === i
+            ? "border-emerald-400/60 bg-emerald-500/10"
+            : "border-white/10 bg-black/10 opacity-70"
+          : "border-white/15 bg-black/20 hover:border-white/35 hover:bg-black/30"
+      }`}
+    >
+      <PlayingCard card={x.dealer} size={size} fourColor={s.fourColor} />
+      <div className="flex gap-1.5">
+        {x.hand.map((c, j) => (
+          <PlayingCard key={j} card={c} size={size} fourColor={s.fourColor} />
+        ))}
+      </div>
+      <div className="h-9 text-center text-xs tabular-nums">
+        {reveal ? (
+          <>
+            <div className="text-white/60">{ACTION_LABEL[x.play]}</div>
+            <div className={`text-sm font-medium ${x.ev >= 0 ? "text-emerald-300" : "text-rose-300"}`}>{fmtEv(x.ev)}</div>
+          </>
+        ) : (
+          s.keyHints && <kbd className="rounded bg-black/25 px-1.5 font-sans text-[10px] text-white/60">{i + 1}</kbd>
+        )}
+      </div>
+    </button>
+  );
+  return (
+    <div className="flex flex-col items-center gap-6">
+      <div className="text-center">
+        <div className="text-xl text-white/85">Which spot is worth more?</div>
+        <div className="mt-1 text-sm text-white/45">Both played perfectly, neutral count</div>
+      </div>
+      <div className="flex flex-wrap items-center justify-center gap-5">
+        {spot(q.spots[0], 0)}
+        <span className="text-xs uppercase tracking-widest text-white/30">vs</span>
+        {spot(q.spots[1], 1)}
+      </div>
+    </div>
   );
 }
 

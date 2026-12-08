@@ -1,11 +1,11 @@
 import { Card, Shoe, cardOfValue, handTotal, isPair, pick, randInt, upValue, value } from "./cards";
 import { SYSTEMS, estimateDecks, initialCount, roundTc, tag } from "./counting";
-import { INSURANCE_INDEX, IndexPlay, PlayLimits, closePlays, correctPlay, describeIndex, indexPlays } from "./evDeviations";
+import { INSURANCE_INDEX, IndexPlay, PlayLimits, bestPlay, closePlays, correctPlay, describeIndex, evsFor, indexPlays } from "./evDeviations";
 import { rulesOf } from "./settings";
 import type { HandType, Settings } from "./settings";
 import { ACTION_LABEL, Action, Rules, allowedFor, doubleAllowed, handLabel, upLabel } from "./strategy";
 
-export type Category = HandType | "deviations" | "bet" | "count" | "truecount" | "insurance" | "countcheck";
+export type Category = HandType | "deviations" | "bet" | "count" | "truecount" | "insurance" | "countcheck" | "decks" | "duel";
 
 interface Base {
   id: number;
@@ -81,10 +81,30 @@ export interface NumberQ extends Base {
   answer: number;
   /** optional second numeric question (true count) */
   second?: { prompt: string; sub?: string; answer: number };
+  /** answers this close to `answer` also count (deck estimation) */
+  tolerance?: number;
+  /** discard tray drill: cards in the tray out of the whole shoe */
+  tray?: { played: number; total: number };
   explain: string;
 }
 
-export type Question = PlayQ | InsuranceQ | BetQ | NumberQ;
+/** One side of an EV duel: a hand against an upcard, played perfectly. */
+export interface DuelSpot {
+  hand: Card[];
+  dealer: Card;
+  play: Action;
+  ev: number;
+}
+
+export interface DuelQ extends Base {
+  kind: "duel";
+  spots: [DuelSpot, DuelSpot];
+  /** index of the spot worth more */
+  answer: 0 | 1;
+  explain: string;
+}
+
+export type Question = PlayQ | InsuranceQ | BetQ | NumberQ | DuelQ;
 
 export interface HandOutcome {
   cards: Card[];
@@ -316,6 +336,10 @@ export class Engine {
         return this.betQ();
       case "strategy":
         return this.playQ(pick(this.handTypes()));
+      case "decks":
+        return this.trayQ();
+      case "duel":
+        return this.duelQ();
     }
   }
 
@@ -908,6 +932,49 @@ export class Engine {
     };
   }
 
+  /** Discard tray: how many decks are left, judged from the tray's height alone. */
+  private trayQ(): NumberQ {
+    const total = this.s.decks * 52;
+    const step = this.s.deckStep;
+    // Somewhere between a few rounds in and the cut card.
+    const played = randInt(Math.round(total * 0.08), Math.round(total * 0.85));
+    const exact = (total - played) / 52;
+    const answer = estimateDecks(total - played, step);
+    return {
+      id: ++qid,
+      kind: "number",
+      category: "decks",
+      flash: [],
+      prompt: "Decks left?",
+      sub: `${this.s.decks}-deck shoe · nearest ${fmtDecks(step)}`,
+      answer,
+      tolerance: step,
+      tray: { played, total },
+      explain: `${played} cards in the tray, ${total - played} left = ${exact.toFixed(2)} decks → ${fmtDecks(answer)}`,
+    };
+  }
+
+  /** EV duel: which of two spots is worth more, each played perfectly? */
+  private duelQ(): DuelQ {
+    const r = this.rules;
+    for (let tries = 0; ; tries++) {
+      const x = duelSpot(r);
+      const y = duelSpot(r);
+      const gap = Math.abs(x.ev - y.ev);
+      // Not a coin flip, not a giveaway; widen the window if we're unlucky.
+      if (gap < 0.02 || (gap > 0.35 && tries < 50)) continue;
+      const answer = x.ev > y.ev ? 0 : 1;
+      return {
+        id: ++qid,
+        kind: "duel",
+        category: "duel",
+        spots: [x, y],
+        answer,
+        explain: `${spotLabel(x)}: ${ACTION_LABEL[x.play]} ${fmtEv(x.ev)} · ${spotLabel(y)}: ${ACTION_LABEL[y.play]} ${fmtEv(y.ev)}`,
+      };
+    }
+  }
+
   private trueCountQ(): NumberQ {
     const step = this.s.deckStep;
     const steps = Math.max(1, Math.round(this.s.decks / step));
@@ -925,6 +992,34 @@ export class Engine {
       explain: `${fmtSigned(rc)} ÷ ${fmtDecks(dl)} = ${(rc / dl).toFixed(2)} → ${fmtSigned(tc)} (${this.s.rounding})`,
     };
   }
+}
+
+// ---------- minigames ----------
+
+/** A random two-card spot (no naturals) with its best play and EV at a neutral count. */
+function duelSpot(r: Rules): DuelSpot {
+  for (;;) {
+    const a = pickWeightedValue();
+    const b = pickWeightedValue();
+    if ((a === 1 && b === 10) || (a === 10 && b === 1)) continue;
+    const hand = [cardOfValue(a), cardOfValue(b)];
+    const dealer = cardOfValue(pickWeightedValue());
+    const up = upValue(dealer);
+    const evs = evsFor(hand, up, r, 0);
+    const play = bestPlay(hand, up, r, 0);
+    const ev = evs[play];
+    if (ev === undefined) continue;
+    return { hand, dealer, play, ev };
+  }
+}
+
+export function fmtEv(ev: number) {
+  const s = Math.abs(ev).toFixed(3);
+  return ev > 0.0005 ? `+${s}u` : ev < -0.0005 ? `−${s}u` : `${s}u`;
+}
+
+function spotLabel(x: DuelSpot) {
+  return `${handLabel(x.hand)} vs ${upLabel(upValue(x.dealer))}`;
 }
 
 // ---------- helpers ----------
@@ -977,9 +1072,11 @@ export function checkAnswer(q: Question, a: Answer): boolean {
       return a === q.answer;
     case "bet":
       return a === q.answer;
+    case "duel":
+      return a === q.answer;
     case "number": {
       const [x, y] = Array.isArray(a) ? a : [a as number, undefined];
-      const ok1 = Math.abs(x - q.answer) < 1e-6;
+      const ok1 = Math.abs(x - q.answer) < 1e-6 || (q.tray !== undefined && q.tolerance !== undefined && Math.abs(x - (q.tray.total - q.tray.played) / 52) <= q.tolerance + 1e-6);
       const ok2 = !q.second || (y !== undefined && Math.abs(y - q.second.answer) < 1e-6);
       return ok1 && ok2;
     }
