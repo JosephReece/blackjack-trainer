@@ -75,11 +75,16 @@ export interface Settings {
 
   // Basic strategy
   skipTrivial: boolean;
+  /** plays within this much EV of the best one, in units of your bet, also count as correct */
+  leewayU: number;
   multiCard: boolean;
 
   // Deviations (index plays are worked out from EV for the table rules)
   insurance: boolean;
   tcSpread: number;
+  /** only index plays whose index is in this range are practised and marked */
+  devMin: number;
+  devMax: number;
 
   // Counting
   system: SystemId;
@@ -110,6 +115,8 @@ export interface Settings {
   scoreMode: ScoreMode;
   /** training: "natural" deals every round off the top; "targeted" builds decision hands to order */
   dealing: "natural" | "targeted";
+  /** decide every hit and split hand, not just the first decision */
+  playThrough: boolean;
   bankroll: number;
 
   // Timer
@@ -162,10 +169,13 @@ export const DEFAULT_SETTINGS: Settings = {
   presetId: "grosvenor",
 
   skipTrivial: true,
+  leewayU: 0.01,
   multiCard: false,
 
   insurance: true,
   tcSpread: 3,
+  devMin: -5,
+  devMax: 8,
 
   system: "hilo",
   rounding: "floor",
@@ -189,6 +199,7 @@ export const DEFAULT_SETTINGS: Settings = {
 
   scoreMode: "points",
   dealing: "targeted",
+  playThrough: false,
   bankroll: 200,
 
   decisionLimit: 0,
@@ -245,6 +256,8 @@ export interface RulePreset {
   /** where the rules come from / how sure we are */
   note: string;
   rules: RuleFields;
+  /** shown on the home screen without expanding "More" */
+  main?: boolean;
 }
 
 /**
@@ -275,6 +288,16 @@ export const PRESETS: RulePreset[] = [
     blurb: "6 decks, dealer stands on soft 17, no hole card, double any two, split once",
     note: "From venue rules and third-party guides; resplitting is assumed not allowed.",
     rules: UK,
+    main: true,
+  },
+  {
+    id: "uk-surrender",
+    name: "UK surrender",
+    region: "UK tables that offer surrender",
+    blurb: "UK standard, plus surrender (no hole card, so a dealer blackjack still takes the whole bet)",
+    note: "Some UK casinos allow surrender on the first two cards.",
+    rules: { ...UK, surrender: true },
+    main: true,
   },
   {
     id: "uk-h17",
@@ -299,6 +322,7 @@ export const PRESETS: RulePreset[] = [
     blurb: "6 decks, dealer peeks and stands on soft 17, surrender, resplit aces",
     note: "The best common shoe game.",
     rules: { ...VEGAS, resplitAces: true },
+    main: true,
   },
   {
     id: "vegas-h17",
@@ -307,6 +331,7 @@ export const PRESETS: RulePreset[] = [
     blurb: "6 decks, dealer peeks and hits soft 17, surrender",
     note: "The usual Strip shoe game.",
     rules: { ...VEGAS, h17: true },
+    main: true,
   },
   {
     id: "atlantic-city",
@@ -363,7 +388,8 @@ export function houseEdge(r: Omit<RuleFields, "penetration">): number {
   e += ({ 1: -0.36, 2: -0.15, 4: -0.04, 6: 0, 8: 0.02 } as Record<number, number>)[r.decks] ?? 0;
   if (r.h17) e += 0.22;
   if (!r.das) e += 0.14;
-  if (r.surrender) e -= r.h17 ? 0.09 : 0.08;
+  // With no hole card a dealer blackjack still takes a surrendered bet, so it saves far less (simulated).
+  if (r.surrender) e -= r.enhc ? 0.03 : r.h17 ? 0.09 : 0.08;
   if (r.enhc && !r.obo) e += 0.11;
   if (r.doubleOn === "9-11") e += 0.09;
   if (r.doubleOn === "10-11") e += 0.18;

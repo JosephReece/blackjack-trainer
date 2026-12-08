@@ -59,7 +59,7 @@ export function Segmented<T extends string | number>({
           type="button"
           title={o.title}
           onClick={() => onChange(o.value)}
-          className={`flex items-center justify-center rounded-md px-2.5 py-1 text-xs transition-colors ${
+          className={`flex items-center justify-center whitespace-nowrap rounded-md px-2.5 py-1 text-xs transition-colors ${
             o.value === value ? "bg-white font-medium text-zinc-900 shadow-sm" : "text-white/65 hover:text-white"
           }`}
         >

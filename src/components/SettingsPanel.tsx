@@ -109,6 +109,19 @@ export function SettingsPanel({
             <Row label="Skip trivial hands" hint="No hard 5–7, hard 18+, soft 20, 10-10">
               <Toggle value={s.skipTrivial} onChange={(v) => set("skipTrivial", v)} />
             </Row>
+            <Row label="Close calls" hint="Accept a play that gives up at most this much EV">
+              <Segmented
+                value={s.leewayU}
+                onChange={(v) => set("leewayU", v)}
+                options={[
+                  { value: 0, label: "Off" },
+                  { value: 0.005, label: "0.005u" },
+                  { value: 0.01, label: "0.01u" },
+                  { value: 0.02, label: "0.02u" },
+                  { value: 0.05, label: "0.05u" },
+                ]}
+              />
+            </Row>
             <Row label="Include 3-card hands" hint="Can't double, split or surrender">
               <Toggle value={s.multiCard} onChange={(v) => set("multiCard", v)} />
             </Row>
@@ -145,16 +158,16 @@ export function SettingsPanel({
               />
             </Row>
             <Row
-              label="Dealer blackjack"
-              hint={!s.enhc ? "Dealer peeks, so it ends the hand before you act" : s.obo ? "No hole card; only original bets are lost" : "No hole card; doubles and splits are lost too"}
+              label="Hole card"
+              hint={!s.enhc ? "Checks for blackjack first" : s.obo ? "Blackjack takes original bet" : "Blackjack takes every bet"}
             >
               <Segmented
-                value={!s.enhc ? "peek" : s.obo ? "obo" : "enhc"}
+                value={!s.enhc ? "peek" : s.obo ? "obo" : "all"}
                 onChange={(v) => onChange({ ...s, enhc: v !== "peek", obo: v === "obo" })}
                 options={[
-                  { value: "peek", label: "Peek", title: "US style: the dealer checks for blackjack first" },
-                  { value: "enhc", label: "Takes all", title: "European no hole card: doubles and splits are lost too" },
-                  { value: "obo", label: "Original bet", title: "No hole card, but only original bets are lost" },
+                  { value: "peek", label: "Peek", title: "The dealer checks for blackjack before you act" },
+                  { value: "all", label: "No peek", title: "No hole card: a dealer blackjack takes doubles and splits too" },
+                  { value: "obo", label: "No peek, OBO", title: "No hole card, but a dealer blackjack takes only the original bet" },
                 ]}
               />
             </Row>
@@ -189,10 +202,17 @@ export function SettingsPanel({
 
           <Section
             title="Deviations"
-            note="Index plays are worked out from expected value for your table rules: wherever the count makes a different play the best one. See Charts → True count for the full list."
+            note="Index plays are worked out from expected value for your table rules: wherever the count makes a different play the best one. Pick a true count on the Charts page to see them."
           >
             <Row label="Insurance">
               <Toggle value={s.insurance} onChange={(v) => set("insurance", v)} />
+            </Row>
+            <Row label="Index range" hint="Only practise these indices">
+              <div className="flex items-center gap-2">
+                <Stepper value={s.devMin} min={-5} max={Math.min(0, s.devMax)} onChange={(v) => set("devMin", v)} format={(v) => (v > 0 ? `+${v}` : String(v))} />
+                <span className="text-xs text-white/35">to</span>
+                <Stepper value={s.devMax} min={Math.max(0, s.devMin)} max={8} onChange={(v) => set("devMax", v)} format={(v) => (v > 0 ? `+${v}` : String(v))} />
+              </div>
             </Row>
             <Row label="True count range" hint="± around each index">
               <Stepper value={s.tcSpread} min={1} max={6} onChange={(v) => set("tcSpread", v)} format={(v) => `±${v}`} />

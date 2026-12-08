@@ -1,9 +1,10 @@
 "use client";
 
 import { ReactNode, RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Answer, Category, Engine, InsuranceQ, Outcome, PlayQ, Question, checkAnswer, decksLeftLabel, fmtSigned } from "@/lib/engine";
+import { Answer, Category, Engine, InsuranceQ, Outcome, PlayQ, PlaySteps, Question, checkAnswer, decksLeftLabel, fmtSigned } from "@/lib/engine";
 import { SoundName, sfx } from "@/lib/sound";
 import { SYSTEMS } from "@/lib/counting";
+import type { SystemId } from "@/lib/counting";
 import {
   BET_PRESETS,
   CATEGORY_LABEL,
@@ -31,6 +32,7 @@ import { Card, handTotal } from "@/lib/cards";
 import {
   BarChart3,
   Check,
+  ChevronDown,
   CornerDownLeft,
   Flag,
   Pause,
@@ -142,6 +144,8 @@ export default function Trainer() {
     outcome?: Outcome;
     /** a dealt-out round with no decision (count-only training) */
     watch?: boolean;
+    /** accepted as a close call rather than the best play */
+    close?: string;
   } | null>(
     null,
   );
@@ -165,6 +169,9 @@ export default function Trainer() {
   const input2 = useRef<HTMLInputElement>(null);
   const nextQuestionRef = useRef<() => void>(() => {});
   const watchRef = useRef<(q: Question) => void>(() => {});
+  // Playing a hand through: the hand in progress and its next decision.
+  const stepsRef = useRef<PlaySteps | null>(null);
+  const pendingRef = useRef<PlayQ | null>(null);
   const statsRef = useRef(stats);
   const tickRef = useRef<() => void>(() => {});
 
@@ -256,7 +263,7 @@ export default function Trainer() {
       e.bank = statsRef.current.bank;
       e.wager = statsRef.current.units;
       const nq = e.next();
-      if (nq.notice) sfx.play("shuffle");
+      if (nq.shuffled) sfx.play("shuffle");
       setQ(nq);
       setFeedback(null);
       setInputs(["", ""]);
@@ -285,6 +292,8 @@ export default function Trainer() {
       }
       setError(null);
       engine.current = new Engine(cfg);
+      stepsRef.current = null;
+      pendingRef.current = null;
       setStats(emptyStats(cfg.bankroll));
     const t = performance.now();
     sessionStart.current = t;
@@ -324,6 +333,17 @@ export default function Trainer() {
   }, [status, phase]);
 
   const advance = useCallback(() => {
+    // Mid-hand: the next decision in the same hand comes before anything else.
+    const pending = pendingRef.current;
+    if (pending) {
+      pendingRef.current = null;
+      clearAdvance();
+      setQ(pending);
+      setFeedback(null);
+      setPhase("answer");
+      qStart.current = performance.now();
+      return;
+    }
     const st = statsRef.current;
     if ((s.sessionMode === "questions" && st.total >= s.sessionQuestions) || (bankroll && st.bank < s.unit)) finish();
     else nextQuestion();
@@ -371,8 +391,23 @@ export default function Trainer() {
       if (q.kind === "bet") engine.current!.sittingOut = units === 0;
       if ((q.kind === "play" || q.kind === "insurance") && (bankroll || s.sessionType === "training")) {
         const sitting = s.sessionType === "training" && s.train.bet && prev.units === 0;
-        outcome = engine.current!.playOut(q, a as Action | boolean | null, sitting ? 0 : Math.max(1, prev.units));
-        if (bankroll) money = sitting ? 0 : outcome.net * s.unit;
+        const stake = sitting ? 0 : Math.max(1, prev.units);
+        if (s.playThrough) {
+          // One decision at a time: later decisions in the hand come back as questions.
+          const later = q.kind === "play" && q.step && stepsRef.current;
+          const g = later ? stepsRef.current! : engine.current!.playSteps(q, a as Action | boolean | null, stake);
+          const r = later ? g.next((a as Action | null) ?? q.answer) : g.next(undefined as never);
+          if (r.done) {
+            outcome = r.value;
+            stepsRef.current = null;
+          } else {
+            stepsRef.current = g;
+            pendingRef.current = r.value;
+          }
+        } else {
+          outcome = engine.current!.playOut(q, a as Action | boolean | null, stake);
+        }
+        if (bankroll && outcome) money = sitting ? 0 : outcome.net * s.unit;
       } else if (bankroll) {
         money = q.kind === "number" && !ok ? -s.unit : 0;
       }
@@ -395,7 +430,9 @@ export default function Trainer() {
       };
       statsRef.current = next;
       setStats(next);
-      setFeedback({ ok, given: answerLabel(q, a), timeout: a === null, points, money, outcome });
+      const near = ok && q.kind === "play" && a !== q.answer ? q.close?.find((c) => c.a === a) : undefined;
+      const close = near && q.kind === "play" ? `Close call: ${ACTION_LABEL[q.answer]} is best by ${near.gap.toFixed(3)}u` : undefined;
+      setFeedback({ ok, given: answerLabel(q, a), timeout: a === null, points, money, outcome, close });
       if (q.kind === "bet" && a !== null && a !== 0) sfx.play("chips");
       sfx.play(ok ? "correct" : "wrong", q.kind === "bet" ? 120 : 0);
       setPhase("feedback");
@@ -686,6 +723,7 @@ export default function Trainer() {
                       <span className="ml-3 text-white/50">Wager {fmtMoney(stats.units * s.unit)}</span>
                     )}
                   </div>
+                  {feedback.close && <div className="mt-1 text-xs text-amber-200/80">{feedback.close}</div>}
                   {s.showExplanations && (!feedback.ok || s.autoAdvanceMs >= 800) && <div className="mt-1 text-xs text-white/50">{q.explain}</div>}
                   {!feedback.ok && s.pauseOnMistake && (
                     <button onClick={advance} className="mt-2 text-xs text-white/40 hover:text-white/80">
@@ -783,6 +821,31 @@ export default function Trainer() {
 }
 
 // ---------------------------------------------------------------------------
+
+/** Short names so every counting system fits on one segmented control. */
+const SYSTEM_SHORT: Partial<Record<SystemId, string>> = { hiopt1: "HO I", hiopt2: "HO II", omega2: "Omega", halves: "Halves" };
+
+/** House edge on a small scale: green where the player is ahead, amber to red as it grows. */
+function EdgeMeter({ edge }: { edge: number }) {
+  const [lo, hi] = [-0.5, 2.5];
+  const pos = Math.min(1, Math.max(0, (edge - lo) / (hi - lo)));
+  const ahead = edge < 0;
+  return (
+    <div
+      className="flex items-center gap-2"
+      title={`Estimated house edge with perfect basic strategy${ahead ? " (negative: the player has the edge)" : ""}. Scale ${lo}% to ${hi}%.`}
+    >
+      <span className="text-[10px] uppercase tracking-[0.14em] text-white/35">Edge</span>
+      <div className="relative h-1 w-14 rounded-full bg-gradient-to-r from-emerald-400/45 via-amber-300/45 to-rose-400/45">
+        <div className="absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/80" style={{ left: `${pos * 100}%` }} />
+      </div>
+      <span className="text-[11px] tabular-nums text-white/55">
+        {ahead ? "−" : ""}
+        {Math.abs(edge).toFixed(2)}%
+      </span>
+    </div>
+  );
+}
 
 function IconButton({ onClick, title, children }: { onClick: () => void; title: string; children: ReactNode }) {
   return (
@@ -939,10 +1002,16 @@ function dealTimeline(q: PlayQ | InsuranceQ, outcome: Outcome | undefined, full:
     return { cls, delay };
   };
   const t: Timeline = { dealer: [], hands: [], others: [], sounds };
-  const handCards = outcome ? outcome.hands.map((h) => h.cards.length) : [q.hand.length];
+  // A later decision in the same hand: the table is already dealt, only new cards arrive.
+  const later = q.kind === "play" ? q.step : undefined;
+  const handCards = outcome ? outcome.hands.map((h) => h.cards.length) : later ? later.hands.map((h) => h.length) : [q.hand.length];
   t.hands = handCards.map((n) => Array<Anim>(n).fill(null));
+  if (later && !outcome) {
+    for (let i = later.shown; i < q.hand.length; i++) t.hands[later.active][i] = at("card", "anim-deal");
+    return t;
+  }
 
-  if (!outcome || full) {
+  if ((!outcome || full) && !later) {
     const first = t.hands[0];
     first[0] = at("card", "anim-deal");
     t.dealer[0] = at("card", "anim-deal");
@@ -954,7 +1023,13 @@ function dealTimeline(q: PlayQ | InsuranceQ, outcome: Outcome | undefined, full:
   if (outcome) {
     t.dealer[1] = at("flip", "anim-flip");
     outcome.hands.forEach((h, hi) => {
-      const from = outcome.hands.length > 1 ? 1 : full ? Math.max(2, q.hand.length) : q.hand.length;
+      const from = later
+        ? (later.hands[hi]?.length ?? 1)
+        : outcome.hands.length > 1
+          ? 1
+          : full
+            ? Math.max(2, q.hand.length)
+            : q.hand.length;
       for (let i = from; i < h.cards.length; i++) t.hands[hi][i] = at("card", "anim-deal");
     });
     for (let i = 2; i < outcome.dealer.length; i++) t.dealer[i] = at("card", "anim-deal");
@@ -1074,6 +1149,20 @@ function QuestionView({
                       </span>
                     )}
                   </div>
+                </div>
+              ))}
+            </div>
+          ) : q.kind === "play" && q.step && q.step.hands.length > 1 ? (
+            // Split hands side by side; the one being decided is lit.
+            <div className="flex items-end gap-8">
+              {q.step.hands.map((h, hi) => (
+                <div key={hi} className={`flex flex-col items-center gap-1.5 transition-opacity ${hi === q.step!.active ? "" : "opacity-40"}`}>
+                  <div className="flex gap-1.5">
+                    {h.map((c, i) => (
+                      <PlayingCard key={i} card={c} size={size} fourColor={fc} {...animProps(tl.hands[hi]?.[i])} />
+                    ))}
+                  </div>
+                  <div className="text-[11px] text-white/45">{hi === q.step!.active ? `Hand ${hi + 1} of ${q.step!.hands.length}` : handValueLabel(h)}</div>
                 </div>
               ))}
             </div>
@@ -1254,7 +1343,12 @@ function Home({
   const bankrollMode = s.scoreMode === "bankroll";
   // Dealing style only applies to training; bankroll training is always dealt naturally.
   const dealingOpen = training && !bankrollMode;
+  // The counting system only changes anything when cards are being counted.
+  // Hands are only played out (so there's more to decide) in training and bankroll sessions.
+  const playOpen = (training || bankrollMode) && handsMatter;
+  const countingOpen = training ? s.train.count || s.train.bet || s.train.deviations : s.exercise === "flash";
   const preset = matchPreset(s);
+  const [allPresets, setAllPresets] = useState(false);
   const label = "mb-2 text-[11px] uppercase tracking-[0.14em] text-white/40";
 
   return (
@@ -1331,9 +1425,12 @@ function Home({
             </div>
           </div>
           <div>
-            <div className={label}>House rules</div>
+            <div className="mb-2 flex items-center justify-between gap-4">
+              <div className={label.replace("mb-2 ", "")}>House rules</div>
+              <EdgeMeter edge={houseEdge(s)} />
+            </div>
             <div className="flex flex-wrap gap-2">
-              {PRESETS.map((p) => (
+              {PRESETS.filter((p) => allPresets || p.main || p.id === preset?.id).map((p) => (
                 <Chip
                   key={p.id}
                   active={preset?.id === p.id}
@@ -1348,9 +1445,18 @@ function Home({
                   Custom
                 </Chip>
               )}
+              <button
+                type="button"
+                onClick={() => setAllPresets((x) => !x)}
+                aria-expanded={allPresets}
+                className="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-sm text-white/45 hover:text-white"
+              >
+                {allPresets ? "Fewer" : `More (${PRESETS.filter((p) => !p.main && p.id !== preset?.id).length})`}
+                <ChevronDown size={14} className={`transition-transform ${allPresets ? "rotate-180" : ""}`} />
+              </button>
             </div>
             <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              {[...ruleTags(s), `Edge ≈ ${fmtEdge(houseEdge(s))}`, SYSTEMS[s.system].name].map((t) => (
+              {ruleTags(s).map((t) => (
                 <span key={t} className="rounded-full bg-black/20 px-2.5 py-0.5 text-[11px] text-white/60">
                   {t}
                 </span>
@@ -1424,6 +1530,39 @@ function Home({
                 { value: "targeted", label: "Targeted", title: "Decision hands are built to order" },
                 { value: "natural", label: "Natural", title: "Every round comes off the top of the shoe" },
               ]}
+            />
+          </div>
+
+          <span className={`text-white/45 transition-opacity ${playOpen ? "" : "opacity-40"}`}>Decisions</span>
+          <div
+            className={`transition-opacity ${playOpen ? "" : "pointer-events-none opacity-30"}`}
+            aria-disabled={!playOpen}
+            title={playOpen ? undefined : "Hands are played out in training and bankroll sessions"}
+          >
+            <Segmented
+              value={s.playThrough ? "all" : "first"}
+              onChange={(v) => set("playThrough", v === "all")}
+              options={[
+                { value: "first", label: "First only", title: "Make the first decision; the rest of the hand is played for you" },
+                { value: "all", label: "Whole hand", title: "Make every decision: each hit, and each hand after a split" },
+              ]}
+            />
+          </div>
+
+          <span className={`text-white/45 transition-opacity ${countingOpen ? "" : "opacity-40"}`}>Counting</span>
+          <div
+            className={`transition-opacity ${countingOpen ? "" : "pointer-events-none opacity-30"}`}
+            aria-disabled={!countingOpen}
+            title={countingOpen ? undefined : "Only used when cards are being counted"}
+          >
+            <Segmented
+              value={s.system}
+              onChange={(v) => set("system", v)}
+              options={(Object.keys(SYSTEMS) as SystemId[]).map((id) => ({
+                value: id,
+                label: SYSTEM_SHORT[id] ?? SYSTEMS[id].name,
+                title: `${SYSTEMS[id].name}${SYSTEMS[id].balanced ? "" : " (unbalanced)"}`,
+              }))}
             />
           </div>
         </div>

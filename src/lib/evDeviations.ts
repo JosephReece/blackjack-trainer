@@ -50,6 +50,7 @@ export function evsFor(hand: Card[], up: number, r: Rules, tc = 0): ActionEvs {
 export interface PlayLimits {
   noDouble?: boolean;
   noSplit?: boolean;
+  noSurrender?: boolean;
 }
 
 /** What the rules (and, in bankroll mode, the money) let you do with this hand. */
@@ -57,6 +58,7 @@ export function allowedWith(hand: Card[], r: Rules, limits?: PlayLimits): Allowe
   const a = allowedFor(hand, r);
   if (limits?.noDouble) a.canDouble = false;
   if (limits?.noSplit) a.canSplit = false;
+  if (limits?.noSurrender) a.canSurrender = false;
   return a;
 }
 
@@ -74,6 +76,20 @@ function ranked(hand: Card[], up: number, r: Rules, tc: number, allowed: Allowed
 /** Highest-EV play among those allowed, for upcard `up` (2..11) at true count `tc`. */
 export function bestPlay(hand: Card[], up: number, r: Rules, tc: number, allowed = allowedFor(hand, r)): Action {
   return ranked(hand, up, r, tc, allowed)[0] ?? "S";
+}
+
+/**
+ * Other allowed plays that give up no more than `leeway` units of EV (per unit bet) against the
+ * best play, with how much each gives up. Used to accept close calls as correct.
+ */
+export function closePlays(hand: Card[], up: number, r: Rules, tc: number, allowed: Action[], best: Action, leeway: number): { a: Action; gap: number }[] {
+  if (leeway <= 0) return [];
+  const evs = evsFor(hand, up, r, tc);
+  const top = evs[best];
+  if (top === undefined) return [];
+  return allowed
+    .filter((a) => a !== best && evs[a] !== undefined && top - evs[a]! <= leeway + 1e-12)
+    .map((a) => ({ a, gap: Math.max(0, top - evs[a]!) }));
 }
 
 /** The chart's play with a neutral shoe: the highest-EV play allowed. */
@@ -149,7 +165,7 @@ export interface PlayResult {
 }
 
 /** The correct play: the highest-EV play at this count (the chart's play when neutral). */
-export function correctPlay(hand: Card[], up: number, r: Rules, tc?: number, limits?: PlayLimits): PlayResult {
+export function correctPlay(hand: Card[], up: number, r: Rules, tc?: number, limits?: PlayLimits, range?: [number, number]): PlayResult {
   const allowed = allowedWith(hand, r, limits);
   const base = chartPlay(hand, up, r, allowed);
   if (tc === undefined || tc === 0) return { action: base, base };
@@ -161,6 +177,8 @@ export function correctPlay(hand: Card[], up: number, r: Rules, tc?: number, lim
   let at = step;
   while (at !== tc && bestPlay(hand, up, r, at, allowed) === neutral) at += step;
   const d: EvIndex = tc > 0 ? { index: at, above: best, below: neutral } : { index: at + 1, above: neutral, below: best };
+  // Index plays outside the range being practised are played by the chart.
+  if (range && (d.index < range[0] || d.index > range[1])) return { action: base, base };
   return { action: best, base, note: describeIndex(d) };
 }
 

@@ -1,6 +1,6 @@
 import { Card, Shoe, cardOfValue, handTotal, isPair, pick, randInt, upValue, value } from "./cards";
 import { SYSTEMS, estimateDecks, initialCount, roundTc, tag } from "./counting";
-import { INSURANCE_INDEX, IndexPlay, PlayLimits, chartPlay, correctPlay, describeIndex, indexPlays } from "./evDeviations";
+import { INSURANCE_INDEX, IndexPlay, PlayLimits, closePlays, correctPlay, describeIndex, indexPlays } from "./evDeviations";
 import { rulesOf } from "./settings";
 import type { HandType, Settings } from "./settings";
 import { ACTION_LABEL, Action, Rules, allowedFor, doubleAllowed, handLabel, upLabel } from "./strategy";
@@ -12,6 +12,8 @@ interface Base {
   category: Category;
   /** cards seen by the player that also count in the shoe (for display only) */
   notice?: string;
+  /** the shoe was reshuffled before this question */
+  shuffled?: boolean;
 }
 
 export interface PlayQ extends Base {
@@ -23,12 +25,29 @@ export interface PlayQ extends Base {
   showTc: boolean;
   allowed: Action[];
   answer: Action;
+  /** other plays close enough in EV to also count as correct, with the EV each gives up */
+  close?: { a: Action; gap: number }[];
   explain: string;
   /** training round with no decision to make: the hand is just dealt out to count */
   watch?: boolean;
   /** natural dealing: the dealer's hole card, dealt face down (not yet counted) */
   hole?: Card;
+  /** a later decision in the same hand (playing the whole hand through) */
+  step?: PlayStep;
 }
+
+export interface PlayStep {
+  /** every player hand so far (more than one after a split); `active` is being decided */
+  hands: Card[][];
+  active: number;
+  /** cards of the active hand already on the table before this decision */
+  shown: number;
+  /** stakes so far, in units (for the betting circle) */
+  staked: number;
+}
+
+/** Plays a hand out one decision at a time: yields each later decision, returns the result. */
+export type PlaySteps = Generator<PlayQ, Outcome, Action>;
 
 export interface InsuranceQ extends Base {
   kind: "insurance";
@@ -115,7 +134,8 @@ export class Engine {
   private canInsure(units = Math.max(1, this.wager)) {
     return this.budget * this.s.unit >= units * this.s.unit * 1.5;
   }
-  private pendingNotice?: string;
+  /** the shoe was reshuffled while building the current question */
+  private shuffled = false;
 
   constructor(public s: Settings) {
     this.reset();
@@ -129,6 +149,29 @@ export class Engine {
     this.shoe = new Shoe(this.s.decks, this.s.penetration);
     this.rc = initialCount(this.s.system, this.s.decks);
     this.playsSinceCheck = 0;
+  }
+
+  /**
+   * A new shoe. At the table the count starts again; in drills (e.g. a continuous card flash)
+   * the running count carries on, since resetting it mid-exercise is just confusing.
+   */
+  private reshuffle() {
+    if (this.training) {
+      this.reset();
+      this.shuffled = true;
+    } else {
+      this.shoe = new Shoe(this.s.decks, this.s.penetration);
+    }
+  }
+
+  /** Index plays being practised: [lowest, highest] index. */
+  get devRange(): [number, number] {
+    return [this.s.devMin, this.s.devMax];
+  }
+
+  /** Insurance is practised when it's on and its index is in the range. */
+  private get insuring() {
+    return this.s.insurance && INSURANCE_INDEX >= this.s.devMin && INSURANCE_INDEX <= this.s.devMax;
   }
 
   update(next: Settings) {
@@ -174,8 +217,7 @@ export class Engine {
 
   private shuffleIfNeeded(extra = 0) {
     if (this.shoe.needsShuffle(extra)) {
-      this.reset();
-      this.pendingNotice = "Shuffle — count resets";
+      this.reshuffle();
     }
   }
 
@@ -184,8 +226,7 @@ export class Engine {
     if (!this.live) return cardOfValue(v);
     let c = this.shoe.takeValue(v);
     if (!c) {
-      this.reset();
-      this.pendingNotice = "Shuffle — count resets";
+      this.reshuffle();
       c = this.shoe.takeValue(v)!;
     }
     this.see(c);
@@ -201,8 +242,7 @@ export class Engine {
   private dealFromShoe(): Card {
     let c = this.shoe.draw();
     if (!c) {
-      this.reset();
-      this.pendingNotice = "Shuffle — count resets";
+      this.reshuffle();
       c = this.shoe.draw()!;
     }
     this.see(c);
@@ -241,17 +281,26 @@ export class Engine {
 
   /** Index plays worked out from EV for these rules, limited to the hand types being practised. */
   private deviationPool(): ("ins" | IndexPlay)[] {
-    const pool: ("ins" | IndexPlay)[] = indexPlays(this.rules).filter((d) => this.s.hands[d.type]);
-    if (this.s.insurance) pool.push("ins");
+    const [lo, hi] = this.devRange;
+    const pool: ("ins" | IndexPlay)[] = indexPlays(this.rules).filter((d) => this.s.hands[d.type] && d.index >= lo && d.index <= hi);
+    if (this.insuring) pool.push("ins");
     return pool;
   }
 
   next(): Question {
-    this.pendingNotice = undefined;
+    this.shuffled = false;
     const problem = this.startProblem();
     if (problem) throw new Error(problem);
     const q = this.training ? this.nextTraining() : this.nextExercise();
-    q.notice = this.pendingNotice;
+    if (q.kind === "play" && !q.watch) {
+      const close = closePlays(q.hand, upValue(q.dealer), this.rules, q.tc ?? 0, q.allowed, q.answer, this.s.leewayU);
+      if (close.length) q.close = close;
+    }
+    if (this.shuffled) {
+      q.shuffled = true;
+      // Only worth saying when you're keeping the count yourself.
+      if (this.training && this.s.train.count) q.notice = "Shuffle — count resets";
+    }
     return q;
   }
 
@@ -301,7 +350,7 @@ export class Engine {
     const up = upValue(dealer);
     const tc = this.s.train.deviations ? this.liveTc() : undefined;
     const lim = this.limits();
-    const res = correctPlay(hand, up, this.rules, tc, lim);
+    const res = correctPlay(hand, up, this.rules, tc, lim, this.devRange);
     return {
       id: ++qid,
       kind: "play",
@@ -324,8 +373,7 @@ export class Engine {
   private dealHidden(): Card {
     let c = this.shoe.draw();
     if (!c) {
-      this.reset();
-      this.pendingNotice = "Shuffle — count resets";
+      this.reshuffle();
       c = this.shoe.draw()!;
     }
     return c;
@@ -360,7 +408,7 @@ export class Engine {
     const tc = useDev ? this.liveTc() : undefined;
 
     // Insurance is offered before anything else when the dealer shows an ace.
-    if (!watchOnly && up === 11 && !playerBj && useDev && this.s.insurance && this.canInsure()) {
+    if (!watchOnly && up === 11 && !playerBj && useDev && this.insuring && this.canInsure()) {
       const itc = this.liveTc();
       const take = itc >= INSURANCE_INDEX;
       return {
@@ -383,7 +431,7 @@ export class Engine {
     const settled = playerBj || (dealerBj && !this.s.enhc);
     const decide = !watchOnly && !settled && (t.strategy || t.deviations) && type !== null;
     const lim = this.limits();
-    const res = correctPlay(hand, up, this.rules, tc, lim);
+    const res = correctPlay(hand, up, this.rules, tc, lim, this.devRange);
     return {
       id: ++qid,
       kind: "play",
@@ -443,7 +491,7 @@ export class Engine {
     const tc = useDev ? this.liveTc() : undefined;
     const up = upValue(dealer);
     const lim = this.limits();
-    const res = correctPlay(hand, up, this.rules, tc, lim);
+    const res = correctPlay(hand, up, this.rules, tc, lim, this.devRange);
     return {
       id: ++qid,
       kind: "play",
@@ -504,7 +552,7 @@ export class Engine {
     const others = this.others();
     const tc = this.live ? this.liveTc() : idx + randInt(-spread, spread);
     const lim = this.limits();
-    const res = correctPlay(hand, dev.up, r, tc, lim);
+    const res = correctPlay(hand, dev.up, r, tc, lim, this.devRange);
     return {
       id: ++qid,
       kind: "play",
@@ -539,29 +587,9 @@ export class Engine {
           return c;
         }
       }
-      this.reset();
-      this.pendingNotice = "Shuffle — count resets";
+      this.reshuffle();
     }
     return cardOfValue(10);
-  }
-
-  /** Auto-play a hand with correct strategy (no splitting / surrender). */
-  private autoPlay(hand: Card[], up: number, canDouble: boolean): { cards: Card[]; doubled: boolean } {
-    const cards = [...hand];
-    let first = true;
-    for (;;) {
-      const { total } = handTotal(cards);
-      if (total >= 21) return { cards, doubled: false };
-      const a = chartPlay(cards, up, this.rules, {
-        canDouble: first && canDouble && cards.length === 2 && doubleAllowed(cards, this.rules),
-        canSplit: false,
-        canSurrender: false,
-      });
-      if (a === "S") return { cards, doubled: false };
-      cards.push(this.drawCard());
-      if (a === "D") return { cards, doubled: true };
-      first = false;
-    }
   }
 
   private dealerPlay(cards: Card[]) {
@@ -573,10 +601,21 @@ export class Engine {
   }
 
   /**
-   * Resolve a play or insurance question with the player's choice.
-   * Amounts are in betting units relative to `units` wagered.
+   * Resolve a play or insurance question with the player's choice, playing any later decisions
+   * (hits, split hands) with the correct play. Amounts are in betting units relative to `units`.
    */
   playOut(q: PlayQ | InsuranceQ, choice: Action | boolean | null, units: number): Outcome {
+    const g = this.playSteps(q, choice, units);
+    let r = g.next(undefined as never);
+    while (!r.done) r = g.next(r.value.answer);
+    return r.value;
+  }
+
+  /**
+   * The same, one decision at a time: each later decision is yielded as a question and the
+   * player's action is sent back in, until the hand is settled.
+   */
+  *playSteps(q: PlayQ | InsuranceQ, choice: Action | boolean | null, units: number): PlaySteps {
     const up = upValue(q.dealer);
     const dealer = [q.dealer];
     const isBj = (cards: Card[]) => cards.length === 2 && handTotal(cards).total === 21;
@@ -599,8 +638,9 @@ export class Engine {
       }
       const insCost = insured ? units / 2 : 0;
       const short = this.budget < 2 * units + insCost;
-      const a = correctPlay(q.hand, up, this.rules, undefined, { noDouble: short, noSplit: short }).action;
-      return this.finishHands(q.hand, a, up, dealer, units, insurance);
+      const allowed = allowedActions(q.hand, this.rules, { noDouble: short, noSplit: short });
+      const a = yield this.stepQ(q, [q.hand], 0, q.hand.length, allowed, units);
+      return yield* this.finishHands(q, q.hand, a, up, dealer, units, insurance);
     }
 
     // With a peek the hole card can't make blackjack; with no hole card (European) anything goes.
@@ -620,11 +660,79 @@ export class Engine {
     if (choice === null) {
       return { dealer, hands: [{ cards: q.hand, bet: units, result: -units, note: "Too slow" }], net: -units };
     }
-    return this.finishHands(q.hand, choice as Action, up, dealer, units, 0);
+    return yield* this.finishHands(q, q.hand, choice as Action, up, dealer, units, 0);
   }
 
-  private finishHands(hand: Card[], a: Action, up: number, dealer: Card[], units: number, insurance: number): Outcome {
+  /** A later decision in the hand being played out, marked like any other play. */
+  private stepQ(q: PlayQ | InsuranceQ, hands: Card[][], active: number, shown: number, allowed: Action[], staked: number): PlayQ {
+    const cards = hands[active];
+    const up = upValue(q.dealer);
+    const tc = q.tc === undefined ? undefined : this.live ? this.liveTc() : q.tc;
+    const lim: PlayLimits = { noDouble: !allowed.includes("D"), noSplit: !allowed.includes("P"), noSurrender: !allowed.includes("R") };
+    const res = correctPlay(cards, up, this.rules, tc, lim, this.devRange);
+    const { soft } = handTotal(cards);
+    const type: HandType = isPair(cards) && allowed.includes("P") ? "pairs" : soft ? "soft" : "hard";
+    const close = closePlays(cards, up, this.rules, tc ?? 0, allowed, res.action, this.s.leewayU);
+    return {
+      id: ++qid,
+      kind: "play",
+      category: res.note ? "deviations" : type,
+      dealer: q.dealer,
+      hand: cards,
+      others: q.others,
+      tc,
+      showTc: q.showTc,
+      allowed,
+      answer: res.action,
+      close: close.length ? close : undefined,
+      explain: this.playExplain(cards, up, res.action, res.note, tc),
+      hole: q.hole,
+      step: { hands: hands.map((h) => [...h]), active, shown, staked },
+    };
+  }
+
+  /**
+   * Play one hand from `cards` until it stands, busts or doubles. `first` allows the two-card plays
+   * (double, and split when `canSplit`); returns "split" if the player splits it.
+   */
+  private *playHand(
+    q: PlayQ | InsuranceQ,
+    hands: Card[][],
+    active: number,
+    opts: { canDouble: boolean; canSplit: boolean; staked: number; first: boolean },
+  ): Generator<PlayQ, { doubled: boolean; split: boolean }, Action> {
+    const cards = hands[active];
+    let first = opts.first;
+    let shown = cards.length - 1;
+    for (;;) {
+      if (handTotal(cards).total >= 21) return { doubled: false, split: false };
+      const allowed: Action[] = ["H", "S"];
+      if (first && opts.canDouble && cards.length === 2 && doubleAllowed(cards, this.rules)) allowed.push("D");
+      if (first && opts.canSplit) allowed.push("P");
+      const a = yield this.stepQ(q, hands, active, shown, allowed, opts.staked);
+      if (a === "P" && allowed.includes("P")) return { doubled: false, split: true };
+      if (a === "S" || a === "R") return { doubled: false, split: false };
+      shown = cards.length;
+      cards.push(this.drawCard());
+      if (a === "D" && allowed.includes("D")) return { doubled: true, split: false };
+      first = false;
+    }
+  }
+
+  private *finishHands(
+    q: PlayQ | InsuranceQ,
+    hand: Card[],
+    a: Action,
+    up: number,
+    dealer: Card[],
+    units: number,
+    insurance: number,
+  ): Generator<PlayQ, Outcome, Action> {
     if (a === "R") {
+      // No hole card: surrender comes too late against a dealer blackjack, which takes the whole bet.
+      if (dealer.length === 2 && handTotal(dealer).total === 21) {
+        return { dealer, hands: [{ cards: hand, bet: units, result: -units, note: "Dealer blackjack" }], insurance: insurance || undefined, net: -units + insurance };
+      }
       return { dealer, hands: [{ cards: hand, bet: units, result: -units / 2, note: "Surrendered" }], insurance: insurance || undefined, net: -units / 2 + insurance };
     }
     const played: { cards: Card[]; bet: number }[] = [];
@@ -636,33 +744,39 @@ export class Engine {
       while (queue.length) {
         const c = queue.shift()!;
         const h = [c, this.drawCard()];
-        // Resplit another matching card while the table allows more hands and the bankroll covers it.
-        const resplit =
-          value(h[1]) === value(c) &&
-          count < this.s.splitHands &&
-          (!aces || this.s.resplitAces) &&
-          staked + units <= this.budget &&
-          (aces || chartPlay(h, up, this.rules) === "P");
-        if (resplit) {
+        const canResplit = value(h[1]) === value(c) && count < this.s.splitHands && (!aces || this.s.resplitAces) && staked + units <= this.budget;
+        // Split aces aren't played: resplit them when allowed, otherwise one card each.
+        if (aces && !this.s.hitSplitAces) {
+          if (canResplit) {
+            queue.unshift(c, h[1]);
+            count++;
+            staked += units;
+          } else played.push({ cards: h, bet: units });
+          continue;
+        }
+        const hands = [...played.map((p) => p.cards), h, ...queue.map((x) => [x])];
+        // Double after split only when the bankroll covers one more stake (never on split aces).
+        const r = yield* this.playHand(q, hands, played.length, {
+          canDouble: !aces && this.s.das && staked + units <= this.budget,
+          canSplit: canResplit,
+          staked,
+          first: true,
+        });
+        if (r.split) {
           queue.unshift(c, h[1]);
           count++;
           staked += units;
           continue;
         }
-        if (aces && !this.s.hitSplitAces) {
-          played.push({ cards: h, bet: units });
-          continue;
-        }
-        // Double after split only when the bankroll covers one more stake (never on split aces).
-        const r = this.autoPlay(h, up, !aces && this.s.das && staked + units <= this.budget);
         if (r.doubled) staked += units;
-        played.push({ cards: r.cards, bet: r.doubled ? units * 2 : units });
+        played.push({ cards: h, bet: r.doubled ? units * 2 : units });
       }
     } else if (a === "D") {
       played.push({ cards: [...hand, this.drawCard()], bet: units * 2 });
     } else if (a === "H") {
-      const r = this.autoPlay([...hand, this.drawCard()], up, false);
-      played.push({ cards: r.cards, bet: units });
+      const cards = [...hand, this.drawCard()];
+      yield* this.playHand(q, [cards], 0, { canDouble: false, canSplit: false, staked: units, first: false });
+      played.push({ cards, bet: units });
     } else {
       played.push({ cards: hand, bet: units });
     }
@@ -858,7 +972,7 @@ export function fmtDecks(d: number) {
 export function checkAnswer(q: Question, a: Answer): boolean {
   switch (q.kind) {
     case "play":
-      return a === q.answer;
+      return a === q.answer || !!q.close?.some((c) => c.a === a);
     case "insurance":
       return a === q.answer;
     case "bet":

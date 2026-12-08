@@ -351,13 +351,13 @@ export function ChartsPanel({
                   ]}
                 />
                 <Mini
-                  label="Dealer BJ"
-                  value={!s.enhc ? "peek" : s.obo ? "obo" : "enhc"}
+                  label="Hole card"
+                  value={!s.enhc ? "peek" : s.obo ? "obo" : "all"}
                   onChange={(v) => set({ enhc: v !== "peek", obo: v === "obo" })}
                   options={[
-                    { value: "peek", label: "Peek", title: "US style: the dealer checks for blackjack first" },
-                    { value: "enhc", label: "Takes all", title: "European no hole card: doubles and splits are lost too" },
-                    { value: "obo", label: "Orig. bet", title: "No hole card, but only original bets are lost" },
+                    { value: "peek", label: "Peek", title: "The dealer checks for blackjack before you act" },
+                    { value: "all", label: "No peek", title: "No hole card: a dealer blackjack takes doubles and splits too" },
+                    { value: "obo", label: "No peek, OBO", title: "No hole card, but a dealer blackjack takes only the original bet" },
                   ]}
                 />
               </div>
