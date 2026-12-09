@@ -1,12 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { PencilRing } from "./paper";
+import { TORN_EDGE } from "@/lib/paper";
+import { slideSheet } from "@/lib/motion";
 import { CARD_BACKS, FELTS, BackPattern, CardBack, CardFace, Felt, feltVars } from "@/lib/palette";
 import { CardLookContext, PlayingCard } from "./PlayingCard";
 import { sfx } from "@/lib/sound";
 import { SYSTEMS, SystemId, ROUNDING_LABEL, Rounding } from "@/lib/counting";
 import { BET_PRESETS, DEFAULT_SETTINGS, EXERCISES, HAND_TYPES, Settings, TRAIN_ASPECTS, fmtEdge, houseEdge, matchBetPreset } from "@/lib/settings";
 import { Chip, Row, Section, Segmented, Stepper, Toggle } from "./controls";
+import { RuleRows } from "./RuleRows";
 
 const TC_LABELS = ["≤1", "2", "3", "4", "5", "6+"];
 
@@ -36,21 +40,26 @@ export function SettingsPanel({
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => onChange({ ...s, [k]: v });
   const balanced = SYSTEMS[s.system].balanced;
 
+  const sheet = useRef<HTMLElement>(null);
+  useLayoutEffect(() => (sheet.current ? slideSheet(sheet.current) : undefined), []);
+
   return (
-    <div className="fixed inset-0 z-50 flex justify-end" onMouseDown={onClose}>
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-[2px]" />
+    <div data-dialog className="fixed inset-0 z-50 flex justify-end overflow-hidden" onMouseDown={onClose}>
+      <div className="absolute inset-0 animate-in bg-[#2b1e0a]/45" />
       <aside
-        className="relative safe-area flex h-full w-full max-w-md flex-col border-l border-white/10 bg-zinc-950 text-white shadow-2xl"
+        ref={sheet}
+        className="relative isolate safe-area flex h-full w-full max-w-md flex-col text-ink"
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <header className="flex items-center justify-between border-b border-white/10 px-4 py-4 sm:px-6">
-          <h2 className="text-sm font-medium">Settings</h2>
-          <button onClick={onClose} className="rounded-md px-2 py-1 text-sm text-white/50 hover:bg-white/10 hover:text-white">
-            Done <span className="ml-1 text-white/30">Esc</span>
+        <div className="backing" style={{ "--edge": TORN_EDGE } as React.CSSProperties} />
+        <header className="flex items-center justify-between border-b-2 border-dashed border-ink/40 px-5 py-4 sm:px-7">
+          <h2 className="font-cut text-4xl leading-none">Settings</h2>
+          <button onClick={onClose} className="paper paper-button construction edge-3 px-4 py-1.5 font-cut text-lg leading-tight [--sheet:var(--color-cut-yellow)]">
+            Done
           </button>
         </header>
 
-        <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+        <div className="flex-1 overflow-y-auto px-5 py-5 sm:px-7">
           <Section title="Session type">
             <Row label="Type">
               <Segmented
@@ -134,77 +143,8 @@ export function SettingsPanel({
             </Row>
           </Section>
 
-          <Section title="Table rules" note={`House edge with perfect basic strategy ≈ ${fmtEdge(houseEdge(s))}`}>
-            <Row label="Decks">
-              <Segmented value={s.decks} onChange={(v) => set("decks", v)} options={[1, 2, 4, 6, 8].map((n) => ({ value: n, label: String(n) }))} />
-            </Row>
-            <Row label="Dealer soft 17">
-              <Segmented
-                value={s.h17 ? "h" : "s"}
-                onChange={(v) => set("h17", v === "h")}
-                options={[
-                  { value: "s", label: "Stands" },
-                  { value: "h", label: "Hits" },
-                ]}
-              />
-            </Row>
-            <Row label="Double after split">
-              <Toggle value={s.das} onChange={(v) => set("das", v)} />
-            </Row>
-            <Row label="Late surrender">
-              <Toggle value={s.surrender} onChange={(v) => set("surrender", v)} />
-            </Row>
-            <Row label="Blackjack pays">
-              <Segmented
-                value={s.bjPays}
-                onChange={(v) => set("bjPays", v)}
-                options={[
-                  { value: "3:2", label: "3:2" },
-                  { value: "6:5", label: "6:5" },
-                ]}
-              />
-            </Row>
-            <Row
-              label="Hole card"
-              hint={!s.enhc ? "Checks for blackjack first" : s.obo ? "Blackjack takes original bet" : "Blackjack takes every bet"}
-            >
-              <Segmented
-                value={!s.enhc ? "peek" : s.obo ? "obo" : "all"}
-                onChange={(v) => onChange({ ...s, enhc: v !== "peek", obo: v === "obo" })}
-                options={[
-                  { value: "peek", label: "Peek", title: "The dealer checks for blackjack before you act" },
-                  { value: "all", label: "No peek", title: "No hole card: a dealer blackjack takes doubles and splits too" },
-                  { value: "obo", label: "No peek, OBO", title: "No hole card, but a dealer blackjack takes only the original bet" },
-                ]}
-              />
-            </Row>
-            <Row label="Double on">
-              <Segmented
-                value={s.doubleOn}
-                onChange={(v) => set("doubleOn", v)}
-                options={[
-                  { value: "any", label: "Any two" },
-                  { value: "9-11", label: "9–11" },
-                  { value: "10-11", label: "10–11" },
-                ]}
-              />
-            </Row>
-            <Row label="Split up to">
-              <Segmented
-                value={s.splitHands}
-                onChange={(v) => set("splitHands", v)}
-                options={[2, 3, 4].map((n) => ({ value: n, label: `${n} hands` }))}
-              />
-            </Row>
-            <Row label="Resplit aces" hint={s.splitHands > 2 ? undefined : "Needs more than 2 hands"}>
-              <Toggle value={s.resplitAces} onChange={(v) => set("resplitAces", v)} disabled={s.splitHands <= 2} />
-            </Row>
-            <Row label="Hit split aces" hint="Otherwise one card each">
-              <Toggle value={s.hitSplitAces} onChange={(v) => set("hitSplitAces", v)} />
-            </Row>
-            <Row label="Penetration">
-              <Stepper value={s.penetration} min={0.5} max={0.9} step={0.05} onChange={(v) => set("penetration", v)} format={(v) => `${Math.round(v * 100)}%`} />
-            </Row>
+          <Section title="House rules" note={`House edge with perfect basic strategy ≈ ${fmtEdge(houseEdge(s))}`}>
+            <RuleRows r={s} onChange={(patch) => onChange({ ...s, ...patch })} />
           </Section>
 
           <Section
@@ -217,7 +157,7 @@ export function SettingsPanel({
             <Row label="Index range" hint="Only practise these indices">
               <div className="flex items-center gap-2">
                 <Stepper value={s.devMin} min={-5} max={Math.min(0, s.devMax)} onChange={(v) => set("devMin", v)} format={(v) => (v > 0 ? `+${v}` : String(v))} />
-                <span className="text-xs text-white/35">to</span>
+                <span className="text-xs text-ink/70">to</span>
                 <Stepper value={s.devMax} min={Math.max(0, s.devMin)} max={8} onChange={(v) => set("devMax", v)} format={(v) => (v > 0 ? `+${v}` : String(v))} />
               </div>
             </Row>
@@ -231,7 +171,7 @@ export function SettingsPanel({
               <select
                 value={s.system}
                 onChange={(e) => set("system", e.target.value as SystemId)}
-                className="rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs text-white"
+                className="rounded-lg border border-ink/20 bg-sheet px-2 py-1 text-xs text-ink"
               >
                 {(Object.keys(SYSTEMS) as SystemId[]).map((k) => (
                   <option key={k} value={k}>
@@ -278,7 +218,7 @@ export function SettingsPanel({
 
           <Section title="Bet spread" note={`Spread 1–${Math.max(...s.ramp)}, max bet $${Math.max(...s.ramp) * s.unit}`}>
             <div>
-              <div className="mb-2 text-sm text-white/85">Strategy</div>
+              <div className="mb-2 text-sm text-ink">Strategy</div>
               <div className="flex flex-wrap gap-2">
                 {BET_PRESETS.map((p) => (
                   <Chip key={p.id} active={matchBetPreset(s)?.id === p.id} onClick={() => onChange({ ...s, ...p.bet, betPreset: p.id })}>
@@ -291,15 +231,15 @@ export function SettingsPanel({
                   </Chip>
                 )}
               </div>
-              <p className="mt-2 text-xs text-white/35">Pick a starting point, then fine-tune the ramp below. Any change makes it Custom.</p>
+              <p className="mt-2 text-xs text-ink/70">Pick a starting point, then fine-tune the ramp below. Any change makes it Custom.</p>
             </div>
             <Row label="Unit size">
               <Stepper value={s.unit} min={5} max={500} step={5} onChange={(v) => set("unit", v)} format={(v) => `$${v}`} />
             </Row>
             <div className="grid grid-cols-6 gap-1.5">
               {s.ramp.map((u, i) => (
-                <label key={i} className="flex flex-col items-center gap-1 rounded-lg bg-white/5 py-2">
-                  <span className="text-[0.625rem] text-white/40">TC {TC_LABELS[i]}</span>
+                <label key={i} className="flex flex-col items-center gap-1 rounded-lg bg-ink/5 py-2">
+                  <span className="text-[0.625rem] text-ink/75">TC {TC_LABELS[i]}</span>
                   <input
                     type="number"
                     min={1}
@@ -399,7 +339,7 @@ export function SettingsPanel({
                 aria-label="UI scale"
                 value={uiScale}
                 onChange={(e) => onUiScale(Number(e.target.value))}
-                className="rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs text-white"
+                className="rounded-lg border border-ink/20 bg-sheet px-2 py-1 text-xs text-ink"
               >
                 {UI_SCALES.map((n) => (
                   <option key={n} value={n}>
@@ -425,31 +365,6 @@ export function SettingsPanel({
             </Row>
           </Section>
 
-          <Section title="Reset">
-            <div className="flex flex-wrap gap-2">
-              {inSession && (
-                <button onClick={onResetSession} className="rounded-lg bg-white/10 px-3 py-1.5 text-xs hover:bg-white/15">
-                  Restart session
-                </button>
-              )}
-              <button onClick={() => onChange({ ...DEFAULT_SETTINGS })} className="rounded-lg bg-white/10 px-3 py-1.5 text-xs hover:bg-white/15">
-                Restore default settings
-              </button>
-              <button
-                onClick={() => {
-                  if (clearArmed) {
-                    onClearHistory();
-                    setClearArmed(false);
-                  } else setClearArmed(true);
-                }}
-                onMouseLeave={() => setClearArmed(false)}
-                className="rounded-lg bg-red-500/15 px-3 py-1.5 text-xs text-red-300 hover:bg-red-500/25"
-              >
-                {clearArmed ? "Click again to delete all sessions" : "Clear all history"}
-              </button>
-            </div>
-          </Section>
-
           <Section title="Sound & animation" note="Press M during a session to mute or unmute.">
             <Row label="Sound effects">
               <Toggle value={s.sound} onChange={(v) => set("sound", v)} />
@@ -464,14 +379,17 @@ export function SettingsPanel({
                   value={s.volume}
                   disabled={!s.sound}
                   onChange={(e) => set("volume", Number(e.target.value))}
-                  onPointerUp={() => sfx.play("card")}
-                  className="w-28 accent-emerald-400 disabled:opacity-30"
+                  onPointerUp={() => sfx.play("page")}
+                  className="w-28 accent-ink disabled:opacity-30"
                   aria-label="Volume"
                 />
-                <span className="w-8 text-right text-xs tabular-nums text-white/60">{s.volume}</span>
+                <span className="w-8 text-right text-xs tabular-nums text-ink/80">{s.volume}</span>
               </div>
             </Row>
-            <Row label="Card animations">
+            <Row label="Table noises" hint="Draughts, chips and paper shifting on the home page">
+              <Toggle value={s.ambience} disabled={!s.sound} onChange={(v) => set("ambience", v)} />
+            </Row>
+            <Row label="Animations">
               <Segmented
                 value={s.animations}
                 onChange={(v) => set("animations", v)}
@@ -485,14 +403,14 @@ export function SettingsPanel({
           </Section>
 
           <Section title="Table & cards">
-            <div className="flex items-center justify-center gap-1.5 rounded-xl bg-felt sm:gap-3 py-5 shadow-inner" style={feltVars(s.felt)}>
+            <div className="flex items-center justify-center gap-1.5 cutout [--hole:var(--felt-2)] rounded-[0.2rem] sm:gap-3 py-5" style={feltVars(s.felt)}>
               <PlayingCard size="sm" />
               <PlayingCard size="sm" card={{ rank: "A", suit: "s" }} />
               <PlayingCard size="sm" card={{ rank: "K", suit: "h" }} />
               <PlayingCard size="sm" card={{ rank: "7", suit: "d" }} />
               <PlayingCard size="sm" card={{ rank: "T", suit: "c" }} />
             </div>
-            <Row label="Table felt">
+            <Row label="Table paper">
               <Swatches
                 value={s.felt}
                 onChange={(v) => set("felt", v)}
@@ -518,8 +436,8 @@ export function SettingsPanel({
               />
             </Row>
             <div>
-              <div className="mb-2 text-sm text-white/85">Card faces</div>
-              <div className="grid grid-cols-4 gap-1.5">
+              <div className="mb-2 text-sm text-ink">Card faces</div>
+              <div className="grid grid-cols-4 gap-2">
                 {(
                   [
                     ["classic", "Classic"],
@@ -535,14 +453,13 @@ export function SettingsPanel({
                     key={v}
                     type="button"
                     onClick={() => set("cardFace", v)}
-                    className={`flex flex-col items-center gap-1.5 rounded-lg border px-1 pb-1.5 pt-2 text-[0.6875rem] transition-colors ${
-                      s.cardFace === v ? "border-white bg-white/15 text-white" : "border-white/10 text-white/55 hover:border-white/30 hover:text-white"
-                    }`}
+                    className={`relative flex flex-col items-center gap-1.5 px-1 pb-1.5 pt-2 text-xs ${s.cardFace === v ? "font-semibold" : "text-ink/80 hover:text-ink"}`}
                   >
                     <CardLookContext.Provider value={{ fourColor: s.fourColor, back: s.cardBack, pattern: s.backPattern, face: v }}>
                       <PlayingCard size="sm" card={{ rank: "K", suit: "h" }} />
                     </CardLookContext.Provider>
                     {name}
+                    <PencilRing seed={v} on={s.cardFace === v} />
                   </button>
                 ))}
               </div>
@@ -550,6 +467,31 @@ export function SettingsPanel({
             <Row label="Four-colour deck" hint="Blue diamonds, green clubs">
               <Toggle value={s.fourColor} onChange={(v) => set("fourColor", v)} />
             </Row>
+          </Section>
+
+          <Section title="Reset">
+            <div className="flex flex-wrap gap-2">
+              {inSession && (
+                <button onClick={onResetSession} className="paper paper-button px-3 py-1.5 text-xs">
+                  Restart session
+                </button>
+              )}
+              <button onClick={() => onChange({ ...DEFAULT_SETTINGS })} className="paper paper-button px-3 py-1.5 text-xs">
+                Restore default settings
+              </button>
+              <button
+                onClick={() => {
+                  if (clearArmed) {
+                    onClearHistory();
+                    setClearArmed(false);
+                  } else setClearArmed(true);
+                }}
+                onMouseLeave={() => setClearArmed(false)}
+                className="paper paper-button construction edge-3 px-3 py-1.5 text-xs [--sheet:var(--color-cut-red)]"
+              >
+                {clearArmed ? "Click again to delete all sessions" : "Clear all history"}
+              </button>
+            </div>
           </Section>
         </div>
       </aside>
@@ -567,7 +509,7 @@ function Swatches<T extends string>({
   onChange: (v: T) => void;
 }) {
   return (
-    <div className="flex gap-1.5">
+    <div className="flex gap-2">
       {options.map((o) => (
         <button
           key={o.value}
@@ -576,11 +518,11 @@ function Swatches<T extends string>({
           aria-label={o.label}
           aria-pressed={o.value === value}
           onClick={() => onChange(o.value)}
-          className={`h-6 w-6 rounded-full border-2 transition-transform hover:scale-110 ${
-            o.value === value ? "border-white ring-2 ring-white/30" : "border-white/20"
-          }`}
-          style={{ background: o.color }}
-        />
+          className="relative h-7 w-7 hover:-rotate-6"
+        >
+          <span className="paper construction absolute inset-1" style={{ "--sheet": o.color } as React.CSSProperties} />
+          <PencilRing seed={o.value} on={o.value === value} />
+        </button>
       ))}
     </div>
   );

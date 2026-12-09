@@ -1,0 +1,936 @@
+import gsap from "gsap";
+import { Physics2DPlugin } from "gsap/Physics2DPlugin";
+import { sfx } from "./sound";
+
+/**
+ * Every animation in the app, in GSAP. Paper has rules: it's stiff, so it pivots on an edge or a fold rather
+ * than stretching; it's light, so it flutters and settles instead of bouncing; and the higher it's lifted the
+ * softer and further away its shadow falls (--lift, read by .paper and the cards).
+ */
+gsap.registerPlugin(Physics2DPlugin);
+// After a slow frame, carry on from where things were instead of skipping to where they'd be.
+gsap.ticker.lagSmoothing(120, 40);
+// Keep a moved piece on its own layer. By default it's flattened again after each move, and big sheets are slow to redraw.
+gsap.config({ force3D: true, nullTargetWarn: false });
+
+type Level = "off" | "fast" | "normal";
+let level: Level = "normal";
+
+export function setMotion(v: Level) {
+  level = v;
+}
+
+const reduced = () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+/** Duration multiplier, or 0 when nothing should move. */
+export const pace = () => (level === "off" || reduced() ? 0 : level === "fast" ? 0.55 : 1);
+
+const all = (root: ParentNode, sel: string) => [...root.querySelectorAll<HTMLElement>(sel)];
+
+/** Anything that hides the screen must finish on time, even if the browser is barely drawing frames. */
+const finishWithin = (t: gsap.core.Animation, ms: number) => void setTimeout(() => t.parent && t.progress() < 1 && t.progress(1), ms);
+
+/** Deal the cards marked data-anim, each at its own data-delay. */
+export function dealCards(root: HTMLElement, holdMs = 0) {
+  const k = pace();
+  if (!k) return;
+  const ctx = gsap.context(() => {
+    for (const el of all(root, "[data-anim]")) {
+      const delay = (Number(el.dataset.delay ?? 0) + holdMs) / 1000;
+      if (el.dataset.anim === "flip") flipCard(el, delay, k);
+      else {
+        // Pitched flat across the table from the shoe at the top right: it spins, but never bends or stretches.
+        const r = el.getBoundingClientRect();
+        gsap
+          .timeline({ delay })
+          .from(el, { x: innerWidth - r.left + r.width, y: -r.top * 0.55, duration: 0.46 * k, ease: "power3.out" }, 0)
+          .from(el, { rotation: gsap.utils.random(150, 210), duration: 0.5 * k, ease: "power3.out" }, 0)
+          .fromTo(el, { "--lift": 0.7 }, { "--lift": 0, duration: 0.5 * k, ease: "power2.in" }, 0);
+      }
+    }
+  }, root);
+  return () => ctx.revert();
+}
+
+/** Turn the hole card over. Seen from well above, so the card keeps its height all the way round. */
+function flipCard(el: HTMLElement, delay: number, k: number) {
+  const back = el.querySelector("[data-cover]");
+  gsap.set(back, { display: "block" });
+  gsap
+    .timeline({ delay })
+    .set(el, { transformPerspective: 6000 })
+    .to(el, { rotationY: 90, y: "-0.5rem", "--lift": 0.6, duration: 0.14 * k, ease: "sine.in" })
+    .set(back, { display: "none" })
+    .set(el, { rotationY: -90 })
+    .to(el, { rotationY: 0, duration: 0.16 * k, ease: "sine.out" })
+    .to(el, { y: 0, "--lift": 0, duration: 0.14 * k, ease: "power2.in" }, "-=0.04");
+}
+
+/** Cards flashed up for counting: slapped down quickly, one after another. */
+export function flashCards(root: HTMLElement) {
+  const k = pace();
+  if (!k) return;
+  const ctx = gsap.context(() => {
+    gsap.from(all(root, "[data-card]"), { y: "-1.75rem", rotation: () => gsap.utils.random(-9, 9), "--lift": 1, duration: 0.14, ease: "power3.in", stagger: 0.04 });
+  }, root);
+  return () => ctx.revert();
+}
+
+/** The round is over: gather its cards and slide the packet off to the discards. */
+export function sweepCards(root: HTMLElement) {
+  const k = pace();
+  const layer = document.getElementById("sweep-layer");
+  if (!k || !layer) return;
+  const cards = all(root, "[data-card]");
+  const boxes = cards.map((c) => c.getBoundingClientRect());
+  if (!cards.length || !boxes[0].width) return;
+  const tray = all(document, "[data-tray-target]")
+    .map((t) => t.getBoundingClientRect())
+    .find((r) => r.width > 0);
+  const to = tray ? { x: tray.left + tray.width / 2, y: tray.bottom - 24 } : { x: -160, y: innerHeight * 0.4 };
+  const mid = { x: innerWidth / 2, y: boxes.reduce((v, b) => v + b.top + b.height / 2, 0) / boxes.length };
+  const copies = cards.map((c, i) => {
+    const copy = c.cloneNode(true) as HTMLElement;
+    copy.removeAttribute("data-card");
+    gsap.set(copy, { clearProps: "transform" });
+    Object.assign(copy.style, { position: "absolute", left: `${boxes[i].left}px`, top: `${boxes[i].top}px`, width: `${boxes[i].width}px`, margin: "0" });
+    layer.append(copy);
+    return copy;
+  });
+  const centre = (i: number, p: { x: number; y: number }) => ({ x: p.x - boxes[i].left - boxes[i].width / 2, y: p.y - boxes[i].top - boxes[i].height / 2 });
+  sfx.play("sweep");
+  gsap
+    .timeline({ onComplete: () => copies.forEach((c) => c.remove()) })
+    .to(copies, { x: (i) => centre(i, mid).x, y: (i) => centre(i, mid).y, rotation: () => gsap.utils.random(-10, 10), duration: 0.2 * k, ease: "power2.in", stagger: 0.012 })
+    .to(copies, { x: (i) => centre(i, to).x, y: (i) => centre(i, to).y, scale: tray ? 0.55 : 1, rotation: -90, duration: 0.3 * k, ease: "power2.inOut" })
+    .to(copies, { autoAlpha: 0, duration: 0.08 }, "-=0.08");
+}
+
+/** Rubber stamp: down hard, a tiny rebound, and the slip jumps under it. */
+export function stampDown(slip: HTMLElement, ok: boolean) {
+  const k = pace();
+  if (!k) return;
+  const ctx = gsap.context(() => {
+    const tl = gsap.timeline();
+    tl.from(slip, { y: "1.25rem", rotation: ok ? 5 : -5, autoAlpha: 0, duration: 0.16 * k, ease: "power2.out" });
+    tl.from("[data-stamp]", { scale: 2.1, autoAlpha: 0, rotation: "+=14", duration: 0.13 * k, ease: "power4.in" }, "<0.05");
+    tl.fromTo(slip, { scale: 0.965 }, { scale: 1, duration: 0.3 * k, ease: "elastic.out(1, 0.5)" });
+    if (!ok) tl.fromTo(slip, { x: "-0.375rem" }, { x: 0, duration: 0.4 * k, ease: "elastic.out(1.4, 0.25)" }, "<");
+  }, slip);
+  return () => ctx.revert();
+}
+
+const CONFETTI = ["#f2d35d", "#e0736a", "#7fa3d6", "#6fb26a", "#eda05c", "#f6f4ee"];
+
+/** The contents of a hole punch, thrown from a point. */
+export function confetti(from: HTMLElement | null, amount = 34) {
+  const layer = document.getElementById("sweep-layer");
+  if (!pace() || !layer) return;
+  const box = from?.getBoundingClientRect();
+  const [x, y] = box ? [box.left + box.width / 2, box.top + box.height / 2] : [innerWidth / 2, innerHeight / 2];
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  sfx.play("punch");
+  for (let i = 0; i < amount; i++) {
+    const dot = document.createElement("i");
+    const size = gsap.utils.random(0.35, 0.65) * rem;
+    const strip = i % 5 === 0;
+    Object.assign(dot.style, {
+      position: "absolute",
+      left: `${x}px`,
+      top: `${y}px`,
+      width: `${strip ? size * 2.2 : size}px`,
+      height: `${strip ? size * 0.5 : size}px`,
+      borderRadius: strip ? "1px" : "50%",
+      background: `var(--grain), ${CONFETTI[i % CONFETTI.length]}`,
+      boxShadow: "1px 2px 2px rgb(30 20 5 / 0.3)",
+    });
+    layer.append(dot);
+    const life = gsap.utils.random(0.9, 1.7);
+    gsap.to(dot, { physics2D: { velocity: gsap.utils.random(14, 34) * rem, angle: gsap.utils.random(-155, -25), gravity: 52 * rem, friction: 0.035 }, duration: life, ease: "none", onComplete: () => dot.remove() });
+    // Discs tumble edge over edge, so they wink as they fall.
+    gsap.to(dot, { rotationX: gsap.utils.random(360, 1400), rotationY: gsap.utils.random(-700, 700), rotation: gsap.utils.random(-360, 360), duration: life, ease: "none" });
+    gsap.to(dot, { opacity: 0, duration: 0.2, delay: life - 0.2 });
+  }
+}
+
+/** A chip tossed onto the stack: lands on its rim, then claps flat. */
+export function dropChip(el: HTMLElement) {
+  const k = pace();
+  if (!k) return;
+  const ctx = gsap.context(() => {
+    gsap
+      .timeline()
+      .from(el, { y: "-4rem", x: () => `${gsap.utils.random(-1.5, 1.5)}rem`, rotation: () => gsap.utils.random(-70, 70), "--lift": 1, duration: 0.2 * k, ease: "power2.in" })
+      .fromTo(el, { rotationX: 38, transformPerspective: 400 }, { rotationX: 0, duration: 0.32 * k, ease: "elastic.out(1, 0.45)" });
+  });
+  return () => ctx.revert();
+}
+
+let busy = false;
+/** Is the page being turned right now? */
+export const turning = () => busy;
+
+/**
+ * Change screens: torn sheets are pulled up over the old one, then off the new one.
+ * On the way out of Home the stub is ripped off the Start ticket first.
+ */
+export function turnPage(swap: () => void) {
+  if (busy) return;
+  const k = pace();
+  const sheets = all(document, "[data-turn]");
+  if (!k || !sheets.length) return swap();
+  busy = true;
+  const tl = gsap.timeline({
+    onComplete: () => {
+      busy = false;
+      gsap.set(sheets, { autoAlpha: 0 });
+    },
+  });
+  const stub = all(document, "[data-stub]").find((e) => e.offsetWidth > 0);
+  if (stub) {
+    sfx.play("tear");
+    tl.to(stub, { rotation: 7, x: "0.375rem", transformOrigin: "0% 0%", duration: 0.13 * k, ease: "power1.in" })
+      .to(stub, { x: "4.5rem", y: "9rem", rotation: 64, rotationX: 50, "--lift": 1, duration: 0.34 * k, ease: "power2.in" })
+      .to(stub, { autoAlpha: 0, duration: 0.08 }, "-=0.08");
+  }
+  const at = stub ? 0.2 * k : 0;
+  tl.call(() => sfx.play("page"), [], at)
+    .set(sheets, { autoAlpha: 1, yPercent: 112, rotation: 0 }, at)
+    .to(sheets, { yPercent: 0, duration: 0.36 * k, ease: "power3.out", stagger: 0.07 * k }, at)
+    .fromTo(sheets, { rotation: (i) => [-3, 2.5, -2][i % 3] }, { rotation: 0, duration: 0.42 * k, ease: "power2.out", stagger: 0.07 * k }, at)
+    // If the new screen can't be shown, the sheets must still come off.
+    .call(() => {
+      try {
+        swap();
+      } catch (e) {
+        console.error(e);
+      }
+    })
+    .to({}, { duration: 0.07 })
+    .to([...sheets].reverse(), { yPercent: -112, rotation: (i) => [2, -2.5, 2][i % 3], duration: 0.42 * k, ease: "power3.in", stagger: 0.06 * k });
+  finishWithin(tl, 2600);
+}
+
+const rand = gsap.utils.random;
+
+/**
+ * Home is a pop-up book: the letters and cards stand up along their bottom edge as the page opens. After that
+ * it's never quite still. Every few seconds a draught crosses the table or a letter hops,
+ * and anything that moves by itself makes the noise it would make.
+ */
+export function popUpHome(root: HTMLElement) {
+  const k = pace();
+  if (!k) return;
+  // Both layouts are in the page; animating the hidden one would bake in the wrong positions.
+  const seen = (sel: string) => all(root, sel).filter((el) => el.offsetWidth > 0);
+  const ctx = gsap.context(() => {
+    const tl = gsap.timeline({ delay: 0.12 });
+    finishWithin(tl, 1200 + 2400 * k);
+    const [packet, fan] = [seen("[data-packet]"), seen("[data-fan-card]")];
+    tl.from(seen("[data-letter]"), { rotationX: -100, y: "0.5rem", transformPerspective: 600, transformOrigin: "50% 100%", "--lift": 1, duration: 0.7 * k, ease: "back.out(1.9)", stagger: 0.045 * k }, 0)
+      .from(seen("[data-strip]"), { scaleX: 0, transformOrigin: "0% 50%", duration: 0.35 * k, ease: "power3.out", stagger: 0.25 * k }, 0.1)
+      // The pad lands, its loose pages settle, then the choices are stuck on and circled one by one.
+      .from(seen("[data-sheet]"), { x: "5rem", y: "2rem", rotation: 5, autoAlpha: 0, duration: 0.55 * k, ease: "power3.out" }, 0.05)
+      .from(seen("[data-under]"), { rotation: (i) => [7, -5][i % 2], x: "1.5rem", duration: 0.8 * k, ease: "back.out(1.4)" }, 0.2)
+      .from(seen("[data-piece]"), { scale: 1.5, y: "-1.5rem", rotation: () => rand(-24, 24), autoAlpha: 0, "--lift": 1, duration: 0.24 * k, ease: "power2.in", stagger: 0.06 * k, clearProps: "transform,--lift" }, 0.5 * k)
+      // The cards stay flat and stiff: a squared-up packet slides in, sweeps open from one end, and two more are dealt on top.
+      .from(packet, { x: (_, el) => -el.getBoundingClientRect().right - 80, rotation: -70, duration: 0.55 * k, ease: "power3.out" }, 0.1)
+      .from(fan, { rotation: -38, x: () => Number(gsap.getProperty(fan[0], "x")), duration: 0.5 * k, ease: "power2.inOut" }, 0.5 * k)
+      .from(seen("[data-dealt]"), { y: (_, el) => innerHeight - el.getBoundingClientRect().top + 60, x: "-=90", rotation: "-=200", duration: 0.5 * k, ease: "power3.out", stagger: 0.16 * k }, 0.95 * k);
+    all(root, "[data-sheet] .pencil").filter((s) => s.parentElement!.getAttribute("aria-pressed") === "true").forEach((s, i) => drawPencil(s as unknown as SVGSVGElement, (0.6 + i * 0.06) * k));
+    [1000, 1160].forEach((ms) => sfx.ambient("card", 0.45, ms * k));
+    sfx.ambient("page", 0.5, 120);
+
+    // Stop-motion: everything upright is re-placed by hand a few times a second.
+    gsap.to(seen("[data-boil]"), { rotation: (i) => (i % 2 ? 1.5 : -1.5), y: (i) => `${i % 3 ? -0.09 : 0.07}rem`, duration: 1.5, ease: "steps(5)", stagger: { each: 0.23, repeat: -1, yoyo: true }, delay: 1.6 });
+    gsap.to(seen("[data-sway]"), { rotation: "+=1.8", duration: 2, ease: "steps(7)", stagger: { each: 0.5, repeat: -1, yoyo: true }, delay: 1.6 });
+  }, root);
+
+  /** A draught, left to right: whatever is loose lifts as it passes. */
+  const draught = () => {
+    sfx.ambient("breeze", 0.55);
+    const settle = "elastic.out(1, 0.35)";
+    const puff = (els: HTMLElement[], at: number, origin: string, lifted: gsap.TweenVars, each = 0.05, down = settle) =>
+      els.forEach((el, i) => gsap.timeline({ delay: at + i * each }).set(el, { transformPerspective: 500, transformOrigin: origin }).to(el, { ...lifted, duration: 0.3, ease: "power2.out" }).to(el, { rotationX: 0, rotationY: 0, rotationZ: 0, x: 0, y: 0, "--lift": 0, duration: down === settle ? 1.3 : 0.7, ease: down }));
+    for (const el of all(document, "[data-blow]")) {
+      const at = el.getBoundingClientRect().left / innerWidth;
+      gsap.timeline({ delay: at * 0.7 }).to(el, { x: `${rand(5, 10)}rem`, y: `${rand(-5, -2)}rem`, rotation: rand(80, 200), duration: 1.1, ease: "power2.out" }).to(el, { x: 0, y: 0, rotation: 0, duration: 7, ease: "sine.inOut" });
+    }
+    puff(seen("[data-gust]"), 0.15, "50% 100%", { rotationX: 34, rotationZ: 3, y: "-0.3rem", "--lift": 0.5 });
+    puff(seen("[data-fan-blow]"), 0.35, "50% 120%", { rotationZ: 2.5 }, 0.07, "sine.inOut");
+    puff(seen("[data-under-blow]"), 0.65, "0% 0%", { rotationZ: -2.2, x: "0.5rem", y: "0.35rem" }, 0.1);
+    puff(seen("[data-pad]"), 0.7, "50% 0%", { rotationZ: -0.45, y: "-0.2rem" });
+  };
+  const hop = (letter?: HTMLElement) => {
+    const el = letter ?? gsap.utils.random(seen("[data-gust]"));
+    if (!el || gsap.isTweening(el)) return;
+    sfx.ambient("touch", 0.5);
+    gsap.timeline().to(el, { y: "-0.7rem", rotationZ: rand(-11, 11), "--lift": 0.7, duration: 0.13, ease: "power2.out" }).to(el, { y: 0, rotationZ: 0, "--lift": 0, duration: 0.5, ease: "bounce.out" });
+  };
+  let next: gsap.core.Tween;
+  const later = (first?: boolean) => {
+    next = gsap.delayedCall(first ? 2.6 : rand(4, 7.5), () => {
+      // Nothing stirs under an open dialog.
+      if (!document.querySelector("[data-dialog]")) [draught, draught, hop][first ? 0 : Math.floor(Math.random() * 3)]();
+      later();
+    });
+  };
+  later(true);
+
+  // Things answer when you brush past them.
+  const brush = (e: PointerEvent) => {
+    if (e.pointerType !== "mouse") return;
+    const letter = (e.target as Element).closest<HTMLElement>("[data-gust]");
+    if (letter) hop(letter);
+  };
+  root.addEventListener("pointerover", brush);
+
+  // Point at a card and it slides out of the fan, staying there until you move off it. Listening on its fixed holder keeps it from flickering.
+  const cards = all(root, "[data-fan-card],[data-dealt]").map((holder) => {
+    const card = holder.querySelector("[data-fan-blow]");
+    const slide = (y: string, lift: number) => gsap.to(card, { y, rotationZ: 0, "--lift": lift, duration: 0.22, ease: "power2.out", overwrite: true });
+    const out = (e: PointerEvent) => {
+      if (e.pointerType !== "mouse") return;
+      sfx.ambient("card", 0.45);
+      slide("-1.1rem", 0.35);
+    };
+    const back = () => slide("0rem", 0);
+    holder.addEventListener("pointerenter", out);
+    holder.addEventListener("pointerleave", back);
+    return () => {
+      holder.removeEventListener("pointerenter", out);
+      holder.removeEventListener("pointerleave", back);
+    };
+  });
+
+  // Start lies still until you reach for it.
+  const tickets = all(root, "[data-ticket]").map((t) => rippling(t as HTMLButtonElement));
+
+  const stopLean = leanWith(all(root, "[data-depth]"));
+  return () => {
+    [...tickets, ...cards].forEach((stop) => stop());
+    next.kill();
+    root.removeEventListener("pointerover", brush);
+    stopLean();
+    gsap.killTweensOf(all(root, "[data-gust],[data-fan-blow],[data-under-blow],[data-pad]"));
+    ctx.revert();
+  };
+}
+
+/**
+ * While the mouse is on it, a wave runs along the ticket, printing and all. The ticket is swapped for upright
+ * slices, each raised and slanted to follow the wave so their edges meet.
+ */
+function rippling(ticket: HTMLButtonElement) {
+  const slices = 20;
+  const wave = { size: 0, at: 0 };
+  let parts: HTMLElement[] = [];
+  let layer: HTMLElement | null = null;
+  let originals: HTMLElement[] = [];
+  const shadow = ticket.style.filter;
+  const flat = () => {
+    gsap.killTweensOf(wave);
+    layer?.remove();
+    layer = null;
+    parts = [];
+    wave.size = 0;
+    originals.forEach((el) => (el.style.opacity = ""));
+    ticket.style.filter = shadow;
+  };
+  const draw = () => {
+    const [w, rem] = [ticket.offsetWidth, parseFloat(getComputedStyle(document.documentElement).fontSize)];
+    const turn = (Math.PI * 2) / 0.85;
+    parts.forEach((el, i) => {
+      const x = (i + 0.5) / slices;
+      const y = Math.sin(x * turn - wave.at) * wave.size * rem;
+      const slope = (Math.cos(x * turn - wave.at) * wave.size * rem * turn) / w;
+      el.style.transform = `translateY(${y.toFixed(2)}px) skewY(${((Math.atan(slope) * 180) / Math.PI).toFixed(2)}deg)`;
+      // Lit from the top left: slopes facing away from it are in shade.
+      el.style.setProperty("--shade", slope < 0 ? `rgb(43 30 10 / ${(-slope * 0.75).toFixed(3)})` : `rgb(255 255 255 / ${(slope * 0.7).toFixed(3)})`);
+    });
+  };
+  const lift = () => {
+    const [w, h] = [ticket.offsetWidth, ticket.offsetHeight];
+    originals = [...ticket.children] as HTMLElement[];
+    layer = box({ inset: "0", pointerEvents: "none" });
+    layer.setAttribute("aria-hidden", "true");
+    parts = Array.from({ length: slices }, (_, i) => {
+      const copy = box({ left: `${(-i * w) / slices}px`, top: "0", width: `${w}px`, height: `${h}px`, display: "flex", alignItems: "stretch" }, ...originals.map((el) => el.cloneNode(true) as HTMLElement));
+      copy.querySelectorAll("[data-stub]").forEach((el) => el.removeAttribute("data-stub"));
+      // Inside the ticket's own shape, so the shading has its notches too.
+      copy.querySelectorAll<HTMLElement>(".ticket-body,.ticket-stub").forEach((el) => {
+        el.style.position = "relative";
+        el.append(box({ inset: "0", background: "var(--shade)" }));
+      });
+      return box({ left: `${(i * w) / slices}px`, top: "0", width: `${w / slices + 0.5}px`, height: `${h}px`, overflow: "hidden" }, copy);
+    });
+    // A still shadow in place of the ticket's own, which would be worked out again for every frame.
+    layer.append(box({ inset: "0.3rem 0.1rem -0.1rem 0.2rem", background: "rgb(43 30 10 / 0.42)", filter: "blur(0.2rem)" }), ...parts);
+    ticket.style.filter = "none";
+    ticket.append(layer);
+    originals.forEach((el) => (el.style.opacity = "0"));
+  };
+  const enter = (e: PointerEvent) => {
+    if (e.pointerType !== "mouse" || ticket.disabled) return;
+    sfx.ambient("touch", 0.5);
+    if (!layer) lift();
+    gsap.killTweensOf(wave);
+    gsap.to(wave, { at: "+=" + Math.PI * 2, duration: 1.5, ease: "none", repeat: -1, onUpdate: draw });
+    gsap.to(wave, { size: 0.26, duration: 0.45, ease: "power2.out" });
+    draw();
+  };
+  const leave = () => layer && gsap.to(wave, { size: 0, duration: 0.4, ease: "power2.out", overwrite: "auto", onComplete: flat });
+  ticket.addEventListener("pointerenter", enter);
+  ticket.addEventListener("pointerleave", leave);
+  // Pressed: lie flat again, so the stub can be torn off.
+  ticket.addEventListener("click", flat);
+  return () => {
+    flat();
+    ticket.removeEventListener("pointerenter", enter);
+    ticket.removeEventListener("pointerleave", leave);
+    ticket.removeEventListener("click", flat);
+  };
+}
+
+/** Nearer layers (data-depth) slide further as the pointer moves, as if you'd leaned over the table. */
+function leanWith(els: HTMLElement[]) {
+  const layers = els.map((el) => ({
+    depth: Number(el.dataset.depth),
+    x: gsap.quickTo(el, "x", { duration: 0.6, ease: "power3" }),
+    y: gsap.quickTo(el, "y", { duration: 0.6, ease: "power3" }),
+  }));
+  const lean = (e: PointerEvent) => {
+    if (e.pointerType !== "mouse") return;
+    for (const l of layers) {
+      l.x((0.5 - e.clientX / innerWidth) * l.depth);
+      l.y((0.5 - e.clientY / innerHeight) * l.depth);
+    }
+  };
+  window.addEventListener("pointermove", lean);
+  return () => {
+    window.removeEventListener("pointermove", lean);
+    layers.forEach((l) => (l.x.tween.kill(), l.y.tween.kill()));
+  };
+}
+
+/** The table behind Home: the stacked sheets open like an iris, then shift about while cut-out suits fall past. */
+export function liveTable(root: HTMLElement) {
+  const k = pace();
+  const h = root.offsetHeight;
+  const falling = all(root, "[data-fall]");
+  if (!k) {
+    falling.forEach((el) => gsap.set(el, { y: Number(el.dataset.fall) * h }));
+    return;
+  }
+  const ctx = gsap.context(() => {
+    all(root, "[data-ring]").forEach((ring, i) => {
+      const sheet = ring.firstElementChild!;
+      gsap.fromTo(sheet, { scale: 1.7, rotation: [9, -8, 7][i % 3] }, { scale: 1.035, rotation: 0, duration: 1.1 * k, delay: 0.1 * (2 - i) * k, ease: "power3.out" });
+      gsap.to(sheet, { x: [9, -8, 5][i % 3], y: [-6, 7, 5][i % 3], rotation: [0.35, -0.3, 0.2][i % 3], duration: 4.5 + i, ease: "steps(14)", repeat: -1, yoyo: true, delay: 1.3 });
+    });
+    for (const el of falling) {
+      const secs = Number(getComputedStyle(el).getPropertyValue("--fall"));
+      gsap.fromTo(el, { y: "-5rem" }, { y: h + 20, duration: secs, ease: "none", repeat: -1 }).progress(Number(el.dataset.fall));
+      // A leaf's fall: it slides off to one side, stalls, and slides back.
+      gsap.fromTo(el.querySelector("[data-rock]"), { x: "-1.4rem", rotation: -24 }, { x: "1.4rem", rotation: 24, duration: rand(1.7, 2.6), ease: "sine.inOut", repeat: -1, yoyo: true }).progress(Math.random());
+    }
+    gsap.from(falling, { autoAlpha: 0, duration: 0.8 });
+  }, root);
+  const rings = all(root, "[data-ring]");
+  rings.forEach((r, i) => (r.dataset.depth = String([9, 6, 3][i] ?? 3)));
+  const stopLean = leanWith(rings);
+  return () => {
+    stopLean();
+    gsap.killTweensOf(all(root, "[data-blow]"));
+    ctx.revert();
+  };
+}
+
+const box = (css: Partial<CSSStyleDeclaration>, ...kids: HTMLElement[]) => {
+  const el = document.createElement("div");
+  Object.assign(el.style, { position: "absolute", ...css });
+  el.append(...kids);
+  return el;
+};
+
+/** Empty out everything in `copy` that falls outside the slice, keeping its size, so seven slices cost about as much as one page. */
+function prune(src: Element, copy: HTMLElement, top: number, bottom: number) {
+  [...src.children].forEach((child, i) => {
+    const to = copy.children[i] as HTMLElement;
+    const r = child.getBoundingClientRect();
+    if (!to?.style || getComputedStyle(child).position === "absolute") return;
+    if (r.bottom < top - 12 || r.top > bottom + 12) {
+      to.replaceChildren();
+      Object.assign(to.style, { width: `${(child as HTMLElement).offsetWidth}px`, height: `${(child as HTMLElement).offsetHeight}px`, padding: "0", flex: "none", visibility: "hidden" });
+    } else if (!(child instanceof SVGElement) && child.tagName !== "TABLE") prune(child, to, top, bottom);
+  });
+}
+
+/**
+ * A slice of an element as a stiff piece of paper, with a back and a shadow that falls as it turns.
+ * Slices run across the page (turning about X) unless `upright` gives the height of upright ones (turning about Y).
+ */
+function panel(src: HTMLElement, start: number, size: number, back: HTMLElement, upright?: number) {
+  const copy = src.cloneNode(true) as HTMLElement;
+  const [from, to] = [all(src, "*"), all(copy, "*")];
+  // Anything that scrolls, sticks or moves gets a layer of its own, and Safari's engine then draws it out of order in
+  // a 3D scene. So the copy is made plain: scrolled content is shifted into place instead.
+  let scrolled = false;
+  from.forEach((el, i) => {
+    const c = to[i];
+    if (!(el instanceof HTMLElement)) return;
+    const css = getComputedStyle(el);
+    if (css.position === "sticky") Object.assign(c.style, { position: "relative", top: `${el.parentElement!.scrollTop}px` });
+    if (css.overflowY === "auto" || css.overflowY === "scroll" || css.overflowX === "auto") {
+      c.style.overflow = "clip";
+      const first = c.firstElementChild as HTMLElement | null;
+      if (el.scrollTop > 0 && first) {
+        first.style.marginTop = `${-el.scrollTop}px`;
+        scrolled = true;
+      }
+    }
+    if (c.style.transform.includes("3d")) c.style.transform = new DOMMatrix(css.transform).is2D ? css.transform : "none";
+    c.style.willChange = "auto";
+  });
+  if (!scrolled && !upright) {
+    const y = src.getBoundingClientRect().top + start;
+    prune(src, copy, y, y + size);
+  }
+  copy.classList.add("in-flight");
+  copy.querySelectorAll<SVGElement>(".pencil").forEach((x) => Number(x.style.opacity) === 0 && x.remove());
+  // Rings caught half drawn are finished off.
+  copy.querySelectorAll<SVGPathElement>(".pencil path").forEach((x) => (x.style.strokeDasharray = "none"));
+  Object.assign(copy.style, { position: "absolute", left: upright ? `${-start}px` : "0", top: upright ? "0" : `${-start}px`, width: `${src.offsetWidth}px`, height: `${src.offsetHeight}px`, maxWidth: "none", maxHeight: "none", margin: "0", transform: "none" });
+  // Nothing to shade above an upright page but its tab.
+  const shade = box({ inset: "0", top: upright ? `${(src.lastElementChild as HTMLElement).offsetTop}px` : "0" });
+  const rearShade = shade.cloneNode() as HTMLElement;
+  const axis = upright ? "Y" : "X";
+  // Half a pixel of overlap hides the joins.
+  const face = { left: "0", top: "0", width: upright ? `${size + 0.6}px` : "100%", height: upright ? "100%" : `${size + 0.6}px`, overflow: "hidden" };
+  const front = box(face, copy, shade);
+  // Lying face up until it's turned.
+  const rear = box({ ...face, display: "none", transform: `rotate${axis}(180deg)` }, back, rearShade);
+  const el = box({ left: "0", width: `${upright ? size : src.offsetWidth}px`, height: `${upright ?? size}px`, transformStyle: "preserve-3d", willChange: "transform" }, front, rear);
+  const along = upright ? "90deg, " : "";
+  return {
+    el,
+    /** Turn to `local` degrees. `from` and `to` are the angles to the light at its top and bottom edges, so a bend shades smoothly. `lift` raises its hinge. */
+    turn(local: number, from: number, to = from, lift = 0) {
+      el.style.transform = `translateZ(${lift.toFixed(2)}px) rotate${axis}(${local}deg)`;
+      const dark = (deg: number, most: number, least = 0) => `rgb(43 30 10 / ${(least + Math.abs(Math.sin((deg * Math.PI) / 180)) * most).toFixed(3)})`;
+      // Hidden by hand: Safari's engine ignores backface-visibility for anything inside that scrolls or has its own layer.
+      const facing = Math.cos(((from + to) * Math.PI) / 360) >= 0;
+      front.style.display = facing ? "" : "none";
+      rear.style.display = facing ? "none" : "";
+      shade.style.background = `linear-gradient(${along}${dark(from, 0.34)}, ${dark(to, 0.34)})`;
+      rearShade.style.background = `linear-gradient(${along}${dark(to, 0.22, 0.05)}, ${dark(from, 0.22, 0.05)})`;
+    },
+  };
+}
+const blank = (colour: string) => box({ inset: "0", background: `var(--grain-fine), ${colour}` });
+
+let endFlip: (() => void) | null = null;
+
+/** The back of a notebook page: ruled too, with nothing written on it. */
+const ruledBack = (colour: string) => {
+  const el = blank(colour);
+  el.className = "lined";
+  el.style.background = `var(--texture), ${colour}`;
+  return el;
+};
+
+/**
+ * Turn a page of the spiral notebook: over the front, then round the wire to the back (or the other way about).
+ * The page is cut into upright hinged slices so it bends. Its free edge leads as it's picked up and trails as it's
+ * put down. Only the turning page's own tab travels with it.
+ */
+export function flipPage(page: HTMLElement, host: HTMLElement, over: boolean, swap: () => void) {
+  endFlip?.();
+  const k = pace();
+  if (!k) return swap();
+  const book = page.closest<HTMLElement>("[data-scroll]")!;
+  const [p, r] = [page.getBoundingClientRect(), host.getBoundingClientRect()];
+  // Only as much of the page as shows: the rest is out of sight below.
+  const height = Math.min(p.height, book.getBoundingClientRect().bottom - p.top);
+  const [left, top] = [p.left - r.left, p.top - r.top];
+  const slices = 6;
+  const alone = (copy: ReturnType<typeof panel>) => {
+    copy.el.querySelectorAll("[data-tab=behind]").forEach((tab) => ((tab as HTMLElement).style.visibility = "hidden"));
+    return copy;
+  };
+  const build = () => {
+    const w = p.width / slices;
+    const parts = Array.from({ length: slices }, (_, i) => {
+      const back = ruledBack("#e9e6dc");
+      // The tabs stand above the page, so its back starts below them.
+      back.style.top = `${(page.lastElementChild as HTMLElement).offsetTop}px`;
+      return alone(panel(page, i * w, w, back, height));
+    });
+    parts.forEach((s, i) => {
+      s.el.style.transformOrigin = "0 50%";
+      s.el.style.left = i ? `${w}px` : "0";
+      if (i) parts[i - 1].el.append(s.el);
+    });
+    return parts;
+  };
+  const sheet = (z: string) => {
+    const el = box({ inset: "0", overflow: "hidden", zIndex: z, pointerEvents: "none", perspective: "2100px", perspectiveOrigin: `${left + p.width * 0.4}px ${top + height * 0.45}px` });
+    el.setAttribute("aria-hidden", "true");
+    el.inert = true;
+    host.append(el);
+    return el;
+  };
+
+  let parts = over ? build() : [];
+  // Coming back, the page being covered has to stay in view until the other one lands on it.
+  const under = over ? null : alone(panel(page, 0, p.width, blank("#fff"), height));
+  swap();
+  if (!over) parts = build();
+
+  const still = sheet("25");
+  if (under) {
+    Object.assign(under.el.style, { left: `${left}px`, top: `${top}px` });
+    still.append(under.el);
+    page.style.opacity = "0";
+  }
+  const spare = page.querySelector<HTMLElement>("[data-tab=behind]");
+  if (spare) spare.style.opacity = "0";
+  const shadow = box({ left: `${left}px`, top: `${top + 40}px`, width: `${p.width}px`, height: `${height - 40}px`, opacity: "0", background: "linear-gradient(90deg, #2b1e0a, transparent)" });
+  still.append(shadow);
+  const layer = sheet("30");
+  layer.append(box({ left: `${left}px`, top: `${top}px`, width: `${p.width}px`, height: "0", transformStyle: "preserve-3d" }, parts[0].el));
+  // The wire runs through the page, so it stays in front of it.
+  const wire = host.querySelector<HTMLElement>("[data-wire]")!;
+  const w = wire.getBoundingClientRect();
+  const loops = wire.cloneNode() as HTMLElement;
+  Object.assign(loops.style, { left: `${w.left - r.left}px`, top: `${w.top - r.top}px`, bottom: "auto", width: `${w.width}px`, height: `${Math.min(w.height, height)}px` });
+  const front = sheet("31");
+  front.append(loops);
+  // Behind the notebook, but still on top of everything else on the table.
+  Object.assign(book.style, { position: "relative", zIndex: "2" });
+
+  const smooth = gsap.parseEase("sine.inOut");
+  const place = (t: number) => {
+    const hinge = -360 * smooth(t);
+    const bend = -13 * Math.sin(2 * Math.PI * t);
+    parts.forEach((s, i) => s.turn(i ? bend : hinge, hinge + bend * (i - 0.5), hinge + bend * (i + 0.5)));
+    // Left of the wire the page covers no part of the notebook, so that's where it can slip behind.
+    layer.style.zIndex = hinge < -190 ? "1" : "30";
+    shadow.style.opacity = String(0.42 * Math.sin(Math.PI * gsap.utils.clamp(0, 1, t / 0.45)));
+    // The notebook drifts with the mouse; keep up with it.
+    const now = page.getBoundingClientRect();
+    for (const el of [still, layer, front]) el.style.translate = `${now.left - p.left}px ${now.top - p.top}px`;
+  };
+  const at = { t: over ? 0 : 1 };
+  place(at.t);
+  sfx.play("page");
+  sfx.play("click", (over ? 640 : 760) * k);
+  const tween = gsap.to(at, { t: over ? 1 : 0, duration: 0.85 * k, ease: "power1.inOut", onUpdate: () => place(at.t), onComplete: () => endFlip?.() });
+  finishWithin(tween, 1800);
+  endFlip = () => {
+    tween.kill();
+    [still, layer, front].forEach((el) => el.remove());
+    page.style.opacity = "";
+    if (spare) spare.style.opacity = "";
+    Object.assign(book.style, { position: "", zIndex: "" });
+    endFlip = null;
+  };
+}
+
+/** A leaflet folded in three, printed side out: t runs from folded shut (0) to lying open (1). */
+function leaflet(src: HTMLElement, cover: HTMLElement) {
+  const [w, h] = [src.offsetWidth, src.offsetHeight];
+  const third = h / 3;
+  // Its outside is printed: the front cover, the flap tucked under it, and the back cover.
+  const [front, flap, rear] = [...cover.children].map((x) => x.cloneNode(true) as HTMLElement);
+  const middle = panel(src, third, third, rear);
+  const bottom = panel(src, third * 2, third, flap);
+  const top = panel(src, 0, third, front);
+  middle.el.style.top = `${third}px`;
+  Object.assign(bottom.el.style, { top: `${third * 2}px`, transformOrigin: "50% 0" });
+  Object.assign(top.el.style, { top: "0", transformOrigin: "50% 100%" });
+  const group = box({ width: `${w}px`, height: `${h}px`, transformStyle: "preserve-3d" }, middle.el, bottom.el, top.el);
+  const ease = gsap.parseEase("power2.inOut");
+  const span = (t: number, a: number, b: number) => ease(gsap.utils.clamp(0, 1, (t - a) / (b - a)));
+  return {
+    group,
+    /** The cover lifts first, then the flap under it drops open. */
+    open(t: number) {
+      const a = -178 * (1 - span(t, 0, 0.62));
+      const b = 179.3 * (1 - span(t, 0.36, 1));
+      // The cover lies on the flap, not through it.
+      top.turn(a, a, a, 7 * Math.min(1, Math.abs(a) / 90));
+      bottom.turn(b, b);
+    },
+  };
+}
+
+/** Where the leaflet is kept: the Charts button. */
+const chartsButton = () => all(document, '[title="Charts (C)"]').map((b) => b.getBoundingClientRect()).find((b) => b.width > 0);
+
+/**
+ * The charts are a printed leaflet. It's tossed over from its button folded up, and opens a panel at a time;
+ * closing folds it and sends it back.
+ */
+export function openLeaflet(el: HTMLElement, cover: HTMLElement) {
+  const k = pace();
+  if (!k) return;
+  const r = el.getBoundingClientRect();
+  const stage = (parent: HTMLElement) => {
+    const l = leaflet(el, cover);
+    Object.assign(l.group.style, { left: `${r.left}px`, top: `${r.top}px` });
+    const layer = box({ position: "fixed", inset: "0", zIndex: "60", pointerEvents: "none", perspective: "1700px", perspectiveOrigin: `50% ${r.top + r.height / 2}px` }, l.group);
+    layer.setAttribute("aria-hidden", "true");
+    layer.inert = true;
+    parent.append(layer);
+    return { ...l, layer };
+  };
+  const b = chartsButton();
+  const home = b ? { x: b.left + b.width / 2 - r.left - r.width / 2, y: b.top + b.height / 2 - r.top - r.height / 2 } : { x: 0, y: innerHeight };
+  const s = stage(el.parentElement!);
+  const at = { t: 0 };
+  let open = false;
+  s.open(0);
+  el.style.visibility = "hidden";
+  sfx.play("card");
+  const tl = gsap
+    .timeline({
+      onComplete: () => {
+        open = true;
+        el.style.visibility = "";
+        s.layer.remove();
+      },
+    })
+    .fromTo(s.group, { x: home.x, y: home.y, scale: 0.1, rotation: 26 }, { x: 0, y: 0, scale: 1, rotation: 0, duration: 0.4 * k, ease: "power3.out" })
+    .call(() => (sfx.play("page"), sfx.play("flip", 330 * k)), [], 0.3 * k)
+    .to(at, { t: 1, duration: 0.72 * k, ease: "none", onUpdate: () => s.open(at.t) }, 0.3 * k);
+  finishWithin(tl, 2000);
+  return () => {
+    tl.kill();
+    s.layer.remove();
+    el.style.visibility = "";
+    const to = document.getElementById("sweep-layer");
+    if (!open || !to || !pace()) return;
+    const c = stage(to);
+    const back = { t: 1 };
+    c.open(1);
+    sfx.play("page");
+    const shut = gsap
+      .timeline({ onComplete: () => c.layer.remove() })
+      .to(back, { t: 0, duration: 0.36 * k, ease: "none", onUpdate: () => c.open(back.t) })
+      .to(c.group, { x: home.x, y: home.y, scale: 0.08, rotation: 20, duration: 0.28 * k, ease: "power2.in" }, 0.26 * k);
+    finishWithin(shut, 1400);
+  };
+}
+
+/** A receipt printer: the paper comes out a line at a time. */
+export function printReceipt(root: HTMLElement) {
+  const k = pace();
+  if (!k) return;
+  const lines = Math.min(16, Math.max(8, Math.round(root.offsetHeight / 44)));
+  const ctx = gsap.context(() => {
+    gsap
+      .timeline({ delay: 0.3 * k })
+      .call(() => sfx.play("print"))
+      .from(root, { clipPath: "inset(0 -3rem 100% -3rem)", duration: 0.095 * lines * k, ease: `steps(${lines})`, clearProps: "clipPath" })
+      .from("[data-stamp]", { scale: 2.4, autoAlpha: 0, rotation: "+=20", duration: 0.16 * k, ease: "power4.in", onComplete: () => sfx.play("stamp") }, "+=0.1");
+  }, root);
+  return () => ctx.revert();
+}
+
+/** A sheet tossed onto the table: it glides in flat, spinning slightly, and stops dead. */
+export function tossSheet(el: HTMLElement) {
+  const k = pace();
+  if (!k) return;
+  sfx.play("sweep");
+  const ctx = gsap.context(() => {
+    gsap.from(el, { y: "70vh", x: "-8rem", rotation: -13, duration: 0.5 * k, ease: "power3.out", clearProps: "transform" });
+  });
+  return () => ctx.revert();
+}
+
+/**
+ * A long sheet slid in from the side, and slid back off again when it's closed. By then the real one is being taken
+ * down, so a copy makes the trip.
+ */
+export function slideSheet(el: HTMLElement) {
+  const k = pace();
+  if (!k) return;
+  sfx.play("page");
+  const tl = gsap.from(el, { xPercent: 106, rotation: 3.5, transformOrigin: "100% 100%", duration: 0.42 * k, ease: "power3.out", clearProps: "transform" });
+  // React mounts everything twice in development; only a sheet that has been seen slides away.
+  let seen = false;
+  const frame = requestAnimationFrame(() => (seen = true));
+  return () => {
+    cancelAnimationFrame(frame);
+    const to = document.getElementById("sweep-layer");
+    if (!seen || !to || !pace()) return void tl.revert();
+    tl.kill();
+    const dialog = el.parentElement!;
+    const copy = dialog.cloneNode(true) as HTMLElement;
+    copy.removeAttribute("data-dialog");
+    copy.setAttribute("aria-hidden", "true");
+    copy.inert = true;
+    copy.style.pointerEvents = "none";
+    // Copies lose what was picked in a menu and how far they were scrolled.
+    const picked = [...dialog.querySelectorAll("select")].map((x) => x.value);
+    copy.querySelectorAll("select").forEach((x, i) => (x.value = picked[i]));
+    to.append(copy);
+    const [from, into] = [all(dialog, "*"), all(copy, "*")];
+    from.forEach((x, i) => x.scrollTop > 0 && (into[i].scrollTop = x.scrollTop));
+    const [dim, sheet] = [...copy.children] as HTMLElement[];
+    dim.style.animation = "none";
+    sfx.play("page");
+    const out = gsap
+      .timeline({ onComplete: () => copy.remove() })
+      .to(sheet, { x: el.offsetWidth * 1.08, rotation: 3.5, transformOrigin: "100% 100%", duration: 0.32 * k, ease: "power2.in" }, 0)
+      .to(dim, { opacity: 0, duration: 0.3 * k, ease: "power1.in" }, 0);
+    finishWithin(out, 900);
+  };
+}
+
+let endReport: (() => void) | null = null;
+
+/** Copies of the pieces of paper showing on a report, laid exactly over them, so they can leave after the page has changed. */
+function liftPapers(root: HTMLElement, layer: HTMLElement) {
+  return all(root, "[data-slip],[data-loose]").flatMap((el) => {
+    const r = el.getBoundingClientRect();
+    if (r.bottom < 0 || r.top > innerHeight || !r.width) return [];
+    const copy = el.cloneNode(true) as HTMLElement;
+    Object.assign(copy.style, { width: `${r.width}px`, height: `${r.height}px`, margin: "0" });
+    // The layout inside depends on how wide the page is.
+    const page = el.closest<HTMLElement>("[data-report]")!.getBoundingClientRect();
+    const frame = box({ left: `${page.left}px`, top: `${r.top}px`, width: `${page.width}px` }, copy);
+    frame.className = "@container";
+    copy.style.marginLeft = `${r.left - page.left}px`;
+    layer.append(frame);
+    return [frame];
+  });
+}
+
+/**
+ * Go into one session, or back to the list. Going in, its line is picked up off the list while the other papers are
+ * swept aside, carried to the top and turned over to show its name; then its sheets are dealt out from under it. Going
+ * back, they're swept the other way, the report returns, and the line drops into its place.
+ * `swap` has to change the page there and then.
+ */
+export function pullReport(root: HTMLElement, date: number, into: boolean, swap: () => void) {
+  endReport?.();
+  const k = pace();
+  const layer = document.getElementById("sweep-layer");
+  if (!k || !layer) return swap();
+  const line = () => root.querySelector<HTMLElement>(`[data-session="${date}"]`);
+  const papers = liftPapers(root, layer);
+  const picked = into ? line() : null;
+  const r = picked?.getBoundingClientRect();
+  let strip: HTMLElement | null = null;
+  if (picked && r) {
+    const copy = picked.cloneNode(true) as HTMLElement;
+    copy.style.border = "none";
+    strip = box({ left: `${r.left - 14}px`, top: `${r.top}px`, width: `${r.width + 28}px`, height: `${r.height}px`, padding: "0 14px", zIndex: "1" }, copy);
+    strip.className = "paper edge-2";
+    strip.style.setProperty("--lift", "0.5");
+    layer.append(strip);
+  }
+  swap();
+  const slips = all(root, "[data-slip]");
+  const loose = all(root, "[data-loose]");
+  const tl = gsap.timeline({ onComplete: () => endReport?.() });
+  endReport = () => {
+    endReport = null;
+    tl.progress(1).kill();
+    [...papers, strip].forEach((el) => el?.remove());
+    gsap.set([...slips, ...loose], { clearProps: "transform,opacity,visibility" });
+  };
+  const away = (into ? -1 : 1) * (innerWidth + 60);
+  sfx.play("sweep");
+  tl.to(papers, { x: away, rotation: (i) => (into ? -1 : 1) * (3 + (i % 3) * 2), duration: 0.42 * k, ease: "power2.in", stagger: 0.025 * k }, into ? 0.08 * k : 0);
+  if (into && strip && r) {
+    const title = root.querySelector<HTMLElement>("[data-title]")!;
+    const to = title.getBoundingClientRect();
+    const others = loose.filter((el) => el !== title);
+    tl.to(strip, { y: "-0.6rem", rotation: -1.2, scale: 1.02, duration: 0.12 * k, ease: "power2.out" }, 0)
+      .to(strip, { x: to.left - r.left + 14, y: to.top + to.height / 2 - r.top - r.height / 2, rotation: 0, scale: 1, duration: 0.4 * k, ease: "power3.inOut" }, 0.12 * k)
+      .call(() => sfx.play("flip"), [], 0.5 * k)
+      .to(strip, { rotationX: 90, transformPerspective: 900, duration: 0.11 * k, ease: "sine.in" }, 0.52 * k)
+      .set(strip, { autoAlpha: 0 })
+      .set(title, { autoAlpha: 0 }, 0)
+      .set(title, { autoAlpha: 1 }, 0.63 * k)
+      .fromTo(title, { rotationX: -90, transformPerspective: 900 }, { rotationX: 0, duration: 0.24 * k, ease: "back.out(1.8)", immediateRender: false }, 0.63 * k)
+      .from(others, { autoAlpha: 0, y: "-0.75rem", duration: 0.24 * k, ease: "power2.out", stagger: 0.04 * k }, 0.66 * k)
+      // Dealt down the page from behind the title.
+      .from(slips, { autoAlpha: 0, duration: 0.01, stagger: 0.06 * k }, 0.5 * k)
+      .from(slips, { y: (_, el) => Math.max(-innerHeight, to.top - el.getBoundingClientRect().top), rotation: (i) => [-4, 3, -2, 4][i % 4], duration: 0.5 * k, ease: "power3.out", stagger: 0.06 * k }, 0.5 * k)
+      .call(() => sfx.play("page"), [], 0.5 * k);
+  } else {
+    tl.from([...loose, ...slips], { x: -innerWidth - 60, rotation: (i) => -3 - (i % 3) * 2, duration: 0.5 * k, ease: "power3.out", stagger: 0.03 * k }, 0.2 * k);
+    const home = line();
+    if (home) {
+      tl.call(() => sfx.play("card"), [], 0.84 * k)
+        .from(home, { y: "-1.1rem", rotation: -1.5, duration: 0.45 * k, ease: "bounce.out", clearProps: "transform" }, 0.72 * k)
+        .fromTo(home, { backgroundColor: "rgba(242, 211, 93, 0.75)" }, { backgroundColor: "rgba(242, 211, 93, 0)", duration: 0.9 * k, ease: "power1.in", clearProps: "backgroundColor" }, 0.72 * k);
+    }
+  }
+  finishWithin(tl, 2600);
+}
+
+/** Strips of paper growing to length, for bars. */
+export function growStrips(root: HTMLElement, moved = false) {
+  const k = pace();
+  if (!k) return;
+  const ctx = gsap.context(() => {
+    gsap.from(all(root, "[data-strip]"), { scaleX: 0, transformOrigin: "0% 50%", duration: 0.5 * k, ease: "power3.out", stagger: 0.05, delay: moved ? 0.55 * k : 0 });
+    // Brought in another way: see pullReport.
+    if (!moved) gsap.from(all(root, "[data-slip]"), { y: "1.5rem", rotation: (i) => (i % 2 ? 2 : -2), autoAlpha: 0, duration: 0.4 * k, ease: "power3.out", stagger: 0.06, clearProps: "transform" });
+  }, root);
+  return () => ctx.revert();
+}
+
+/** A pencil ring, drawn in one stroke, or put there whole with `done`. */
+export function drawPencil(svg: SVGSVGElement, delay = 0, done = false) {
+  const path = svg.firstElementChild as SVGPathElement;
+  const k = pace();
+  gsap.killTweensOf(svg);
+  gsap.set(svg, { opacity: 0.88 });
+  if (!k || done) return;
+  const len = path.getTotalLength();
+  const t = gsap.fromTo(path, { strokeDasharray: `${len} ${len}`, strokeDashoffset: len }, { strokeDashoffset: 0, duration: 0.34 * k, delay, ease: "power1.inOut", clearProps: "strokeDasharray,strokeDashoffset" });
+  return () => {
+    t.kill();
+    gsap.set(path, { clearProps: "strokeDasharray,strokeDashoffset" });
+  };
+}
+
+/** Rub a ring out again, if there was one. */
+export function rubOut(svg: SVGSVGElement, drawn: boolean) {
+  gsap.killTweensOf(svg);
+  if (drawn && pace()) gsap.to(svg, { opacity: 0, duration: 0.16 });
+  else gsap.set(svg, { opacity: 0 });
+  return undefined;
+}
+
+/** A cut-out pressed onto the page. */
+export function pressOn(el: HTMLElement) {
+  const k = pace();
+  if (!k) return;
+  const t = gsap.from(el, { scale: 1.25, rotation: "+=8", "--lift": 1, duration: 0.2 * k, ease: "power3.in" });
+  return () => void t.revert();
+}
+
+/** A new shoe: two half decks riffled together in the middle of the table. */
+export function riffle(el: HTMLElement) {
+  const k = pace();
+  const [left, right] = [all(el, "[data-half=l]"), all(el, "[data-half=r]")];
+  if (!k) return void gsap.set(el, { autoAlpha: 0 });
+  const ctx = gsap.context(() => {
+    gsap
+      .timeline()
+      .set(el, { autoAlpha: 1 })
+      .from(left, { x: "-9rem", rotation: -16, duration: 0.2 * k, ease: "power2.out" })
+      .from(right, { x: "9rem", rotation: 16, duration: 0.2 * k, ease: "power2.out" }, "<")
+      .fromTo(left, { x: "-3.4rem", rotation: -9 }, { x: 0, rotation: 0, duration: 0.16 * k, ease: "power2.in", stagger: 0.05 * k })
+      .fromTo(right, { x: "3.4rem", rotation: 9 }, { x: 0, rotation: 0, duration: 0.16 * k, ease: "power2.in", stagger: 0.05 * k }, "<0.025")
+      .to(el, { y: "-120vh", rotation: 12, duration: 0.34 * k, ease: "back.in(1.2)" }, "+=0.08")
+      .set(el, { autoAlpha: 0 });
+  }, el);
+  return () => ctx.revert();
+}

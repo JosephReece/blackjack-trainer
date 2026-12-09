@@ -660,7 +660,7 @@ export class Engine {
       const short = this.budget < 2 * units + insCost;
       const allowed = allowedActions(q.hand, this.rules, { noDouble: short, noSplit: short });
       const a = yield this.stepQ(q, [q.hand], 0, q.hand.length, allowed, units);
-      return yield* this.finishHands(q, q.hand, a, up, dealer, units, insurance);
+      return yield* this.finishHands(q, q.hand, a, dealer, units, insurance);
     }
 
     // With a peek the hole card can't make blackjack; with no hole card (European) anything goes.
@@ -680,7 +680,7 @@ export class Engine {
     if (choice === null) {
       return { dealer, hands: [{ cards: q.hand, bet: units, result: -units, note: "Too slow" }], net: -units };
     }
-    return yield* this.finishHands(q, q.hand, choice as Action, up, dealer, units, 0);
+    return yield* this.finishHands(q, q.hand, choice as Action, dealer, units, 0);
   }
 
   /** A later decision in the hand being played out, marked like any other play. */
@@ -743,7 +743,6 @@ export class Engine {
     q: PlayQ | InsuranceQ,
     hand: Card[],
     a: Action,
-    up: number,
     dealer: Card[],
     units: number,
     insurance: number,

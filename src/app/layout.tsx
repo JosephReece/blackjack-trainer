@@ -1,4 +1,8 @@
 import type { Metadata, Viewport } from "next";
+import "@fontsource-variable/besley/wght.css";
+import "@fontsource/londrina-solid/latin-400.css";
+import "@fontsource/londrina-solid/latin-900.css";
+import "@fontsource/gaegu/latin-700.css";
 import "./globals.css";
 
 const name = "Joe's Blackjack Trainer";
@@ -18,8 +22,8 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#063524",
-  colorScheme: "dark",
+  themeColor: "#5c9659",
+  colorScheme: "light",
   viewportFit: "cover",
 };
 

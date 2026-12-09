@@ -1,7 +1,8 @@
 "use client";
 
-import { ReactNode, RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Answer, Category, DuelQ, DuelSpot, Engine, InsuranceQ, NumberQ, Outcome, PlayQ, PlaySteps, Question, checkAnswer, decksLeftLabel, fmtDecks, fmtEv, fmtSigned } from "@/lib/engine";
+import { ReactNode, RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { Answer, Category, DuelQ, DuelSpot, Engine, InsuranceQ, NumberQ, Outcome, PlayQ, PlaySteps, Question, checkAnswer, fmtDecks, fmtEv, fmtSigned } from "@/lib/engine";
 import { SoundName, sfx } from "@/lib/sound";
 import { SYSTEMS } from "@/lib/counting";
 import type { SystemId } from "@/lib/counting";
@@ -31,7 +32,6 @@ import { ACTION_LABEL, Action } from "@/lib/strategy";
 import { Card, handTotal } from "@/lib/cards";
 import {
   BarChart3,
-  Check,
   ChevronDown,
   CornerDownLeft,
   Flag,
@@ -40,17 +40,18 @@ import {
   RotateCcw,
   Settings as SettingsIcon,
   TableProperties,
-  Timer,
   Volume2,
   VolumeX,
-  X,
 } from "lucide-react";
-import { ACTION_ACCENT, feltVars } from "@/lib/palette";
+import { confetti, dealCards, flashCards, flipPage, pace, popUpHome, printReceipt, setMotion, stampDown, sweepCards, tossSheet, turnPage, turning } from "@/lib/motion";
+import { ACTION_SHEET, feltVars } from "@/lib/palette";
+import { installPaper } from "@/lib/paper";
 import { MistakeRecord, assessMistake, fmtUnits } from "@/lib/review";
 import { StatsView } from "./StatsView";
 import { ChartsPanel } from "./ChartsPanel";
-import { CardLookContext, PlayingCard } from "./PlayingCard";
+import { CardAnim, CardLookContext, PlayingCard } from "./PlayingCard";
 import { BetView, ChipStack, chipsFor } from "./Chips";
+import { CutWord, PageTurn, Riffle, TableFrame } from "./paper";
 import { SettingsPanel } from "./SettingsPanel";
 import { ScaleConfirm } from "./ScaleConfirm";
 import { Chip, Segmented } from "./controls";
@@ -91,9 +92,13 @@ const fmtMoney = (n: number, signed = false) => {
   return n > 0 ? `+${v}` : n < 0 ? `−${v}` : "$0";
 };
 
-/** Gap between cards being dealt, and how long each card takes to land. */
+/** Gap between cards being dealt, and how long the table waits for a shuffle. */
 const STAGGER = { off: 0, fast: 90, normal: 170 } as const;
-const DEAL_MS = { off: 0, fast: 180, normal: 320 } as const;
+const SHUFFLE_MS = { off: 0, fast: 650, normal: 1150 } as const;
+
+/** The two looks of plain button that aren't cut-outs. */
+const BUTTON = "paper paper-button px-5 py-2.5 text-sm";
+const BUTTON_MAIN = "paper paper-button construction edge-3 px-7 py-2.5 font-cut text-2xl leading-none [--sheet:var(--color-cut-yellow)]";
 
 const ACTION_KEYS: Record<Action, string> = { H: "H", S: "S", D: "D", P: "P", R: "R" };
 
@@ -187,15 +192,21 @@ export default function Trainer() {
   // ---- persistence ----
   // Loaded after mount so the static export hydrates cleanly.
   useEffect(() => {
+    installPaper();
+    const saved = loadSettings();
+    // Set these now: Home animates in, at its proper size, before the effects below have run.
+    setMotion(saved.animations);
+    document.documentElement.style.setProperty("--ui-scale", String(saved.uiScale));
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setSettings(loadSettings());
+    setSettings(saved);
     setHistory(loadHistory());
     setLoaded(true);
   }, []);
   useEffect(() => {
     if (loaded) saveSettings(settings);
     engine.current?.update(settings);
-    sfx.configure(settings.sound, settings.volume);
+    sfx.configure(settings.sound, settings.volume, settings.ambience);
+    setMotion(settings.animations);
   }, [settings, loaded]);
 
   const s = settings;
@@ -229,7 +240,7 @@ export default function Trainer() {
   // Placing chips takes longer than a play decision, so bets get extra time.
   const limitMs = (s.decisionLimit + (q?.kind === "bet" ? s.betLeeway : 0)) * 1000;
 
-  const finish = useCallback(() => {
+  const finishNow = useCallback(() => {
     clearAdvance();
     const st = statsRef.current;
     const end = performance.now();
@@ -263,6 +274,7 @@ export default function Trainer() {
       });
     }
   }, [practised, settings.scoreMode, settings.bankroll, settings.unit, status]);
+  const finish = useCallback(() => turnPage(finishNow), [finishNow]);
 
   const nextQuestion = useCallback(() => {
     clearAdvance();
@@ -285,13 +297,14 @@ export default function Trainer() {
         setPhase("flash");
       } else {
         setPhase("answer");
-        qStart.current = performance.now();
+        // The clock starts once a new shoe has been shuffled.
+        qStart.current = performance.now() + (nq.shuffled ? SHUFFLE_MS[settings.animations] : 0);
       }
     } catch (err) {
       setError(String((err as Error).message));
       setStatus("home");
     }
-  }, []);
+  }, [settings.animations]);
 
   const start = useCallback(
     (override?: Settings) => {
@@ -301,6 +314,7 @@ export default function Trainer() {
         return;
       }
       setError(null);
+      turnPage(() => {
       engine.current = new Engine(cfg);
       stepsRef.current = null;
       pendingRef.current = null;
@@ -311,6 +325,7 @@ export default function Trainer() {
     setDecisionLeft(null);
       setStatus("running");
       nextQuestion();
+      });
     },
     [canStart, startProblem, settings, nextQuestion],
   );
@@ -383,7 +398,7 @@ export default function Trainer() {
   const submit = useCallback(
     (a: Answer | null) => {
       if (!q || phase !== "answer" || status !== "running") return;
-      const rt = performance.now() - qStart.current;
+      const rt = Math.max(0, performance.now() - qStart.current);
       const ok = a !== null && checkAnswer(q, a);
       const prev = statsRef.current;
       const bonus = Math.round(50 * Math.min(1, Math.max(0, 1 - (rt - 800) / 4200)));
@@ -637,16 +652,17 @@ export default function Trainer() {
 
   const look = { fourColor: s.fourColor, back: s.cardBack, pattern: s.backPattern, face: s.cardFace };
 
-  if (!loaded) return <main className="min-h-dvh bg-felt" />;
+  if (!loaded) return <main className="min-h-dvh" />;
 
   return (
     <CardLookContext.Provider value={look}>
     <main
       // Home and a session fill the window exactly; every other screen can scroll.
-      className={`safe-area relative flex flex-col bg-felt text-white ${status === "home" || status === "running" || status === "paused" ? "h-dvh overflow-hidden" : "min-h-dvh"}`}
-      data-motion={s.animations === "off" ? "off" : "on"}
-      style={{ ...feltVars(s.felt), "--deal-ms": `${DEAL_MS[s.animations]}ms` } as React.CSSProperties}
+      className={`safe-area relative flex flex-col bg-felt text-ink ${status === "home" || status === "running" || status === "paused" ? "h-dvh overflow-hidden" : "min-h-dvh"}`}
+      style={{ ...feltVars(s.felt)} as React.CSSProperties}
     >
+      <TableFrame key={status === "running" || status === "paused" ? "table" : "desk"} deep={status === "home"} />
+      <PageTurn />
       {status === "home" && (
         <Home
           s={s}
@@ -656,12 +672,12 @@ export default function Trainer() {
           onStart={requestStart}
           onSettings={() => setShowSettings(true)}
           onCharts={() => setShowCharts(true)}
-          onStats={() => {
-            setStatsInitial(undefined);
-            setStatus("stats");
-          }}
-          history={history}
-          best={best}
+          onStats={() =>
+            turnPage(() => {
+              setStatsInitial(undefined);
+              setStatus("stats");
+            })
+          }
           error={error}
         />
       )}
@@ -689,9 +705,10 @@ export default function Trainer() {
             onToggleSound={() => setSettings({ ...s, sound: !s.sound })}
           />
           {decisionLeft !== null && phase === "answer" && (
-            <div className="absolute left-0 top-0 h-0.5 bg-emerald-300/70 transition-[width] duration-100 ease-linear" style={{ width: `${Math.max(0, (decisionLeft / limitMs) * 100)}%` }} />
+            <div className="absolute left-0 top-0 z-10 h-1.5 bg-cut-red stock-rough transition-[width] duration-100 ease-linear" style={{ width: `${Math.max(0, (decisionLeft / limitMs) * 100)}%` }} />
           )}
 
+          {q.shuffled && phase === "answer" && status === "running" && <Riffle key={q.id} back={<PlayingCard size="deck" />} />}
           <div className="stage relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-4">
           {discards && status !== "paused" && (
             // Like the tray at the dealer's right: judge decks left from it for the true count.
@@ -701,10 +718,10 @@ export default function Trainer() {
           )}
           <div className="flex min-h-[100cqh] flex-col items-center justify-center gap-3 py-2 short:grid short:grid-cols-[minmax(0,1fr)_14rem] short:justify-items-center short:gap-x-4">
             {status === "paused" ? (
-              <button onClick={resume} className="text-center">
-                <div className="text-2xl font-light text-white/80">Paused</div>
-                <div className="mt-2 text-sm text-white/40 pointer-coarse:hidden">Space to resume</div>
-                <div className="mt-2 hidden text-sm text-white/40 pointer-coarse:block">Tap to resume</div>
+              <button onClick={resume} className="paper paper-button edge-2 px-12 py-7 text-center">
+                <CutWord text="Paused" className="text-5xl [--sheet:var(--color-cut-red)]" />
+                <div className="mt-2 text-sm pointer-coarse:hidden">Space to resume</div>
+                <div className="mt-2 hidden text-sm pointer-coarse:block">Tap to resume</div>
               </button>
             ) : (
               <QuestionView
@@ -732,38 +749,34 @@ export default function Trainer() {
               />
             )}
 
-            <div className="min-h-16 max-w-xl text-center">
-              {feedback && status === "running" && feedback.watch && bankroll && feedback.money !== undefined && (
-                <div className={`text-sm font-medium tabular-nums ${feedback.money > 0 ? "text-emerald-300" : feedback.money < 0 ? "text-rose-300" : "text-white/50"}`}>
-                  {fmtMoney(feedback.money, true)}
-                </div>
+            <div className="flex min-h-[5.25rem] max-w-xl flex-col items-center text-center">
+              {feedback && status === "running" && feedback.watch && bankroll && !!feedback.money && (
+                <div className={`paper px-3 py-1 font-pencil text-xl leading-none ${feedback.money > 0 ? "text-pos" : "text-neg"}`}>{fmtMoney(feedback.money, true)}</div>
               )}
               {feedback && status === "running" && !feedback.watch && (
-                <div className="animate-in">
-                  <div
-                    className={`flex items-center justify-center gap-1.5 text-sm font-medium ${feedback.ok ? "text-emerald-300" : "text-rose-300"}`}
-                  >
-                    {feedback.ok ? <Check size="1rem" strokeWidth={3} /> : feedback.timeout ? <Timer size="1rem" /> : <X size="1rem" strokeWidth={3} />}
-                    {feedback.ok ? (bankroll ? "" : `+${feedback.points}`) : feedback.timeout ? `Time's up, ${correctLabel(q)}` : correctLabel(q)}
-                    {bankroll && feedback.money !== undefined && (feedback.money !== 0 || feedback.outcome) && (
-                      <span className={`ml-3 tabular-nums ${feedback.money > 0 ? "text-emerald-300" : feedback.money < 0 ? "text-rose-300" : "text-white/50"}`}>
-                        {fmtMoney(feedback.money, true)}
-                      </span>
-                    )}
-                    {bankroll && q.kind === "bet" && feedback.given !== "No answer" && (
-                      <span className="ml-3 text-white/50">Wager {fmtMoney(stats.units * s.unit)}</span>
-                    )}
-                  </div>
-                  {feedback.close && <div className="mt-1 text-xs text-amber-200/80">{feedback.close}</div>}
-                  {s.showExplanations && (!feedback.ok || s.autoAdvanceMs >= 800) && <div className="mt-1 text-xs text-white/50">{q.explain}</div>}
+                <Verdict key={`${q.id}:${stats.total}`} ok={feedback.ok} party={feedback.ok && stats.streak > 0 && stats.streak % 5 === 0}>
+                  <span data-stamp className={`stamped -rotate-3 rounded border-[0.16rem] border-current px-2.5 py-0.5 text-2xl leading-tight ${feedback.ok ? "text-pos" : "text-neg"}`}>
+                    {feedback.ok ? (bankroll ? "Correct" : `+${feedback.points}`) : correctLabel(q)}
+                  </span>
+                  {feedback.timeout ? (
+                    <span className="text-lg font-semibold">Time&apos;s up</span>
+                  ) : (
+                    !feedback.ok && s.sessionType === "training" && <span className="text-lg font-semibold">{q.kind === "bet" ? "Incorrect bet" : q.kind === "play" || q.kind === "insurance" ? "Incorrect option" : "Incorrect count"}</span>
+                  )}
+                  {bankroll && feedback.money !== undefined && (feedback.money !== 0 || feedback.outcome) && (
+                    <span className={`font-pencil text-2xl leading-none ${feedback.money > 0 ? "text-pos" : feedback.money < 0 ? "text-neg" : ""}`}>{fmtMoney(feedback.money, true)}</span>
+                  )}
+                  {bankroll && q.kind === "bet" && feedback.given !== "No answer" && <span className="text-sm">Wager {fmtMoney(stats.units * s.unit)}</span>}
+                  {feedback.close && <div className="basis-full text-xs text-warn">{feedback.close}</div>}
+                  {s.showExplanations && (feedback.ok ? s.autoAdvanceMs >= 800 : s.sessionType !== "training") && <div className="text-xs">{q.explain}</div>}
                   {!feedback.ok && s.pauseOnMistake && (
-                    <button onClick={advance} className="mt-2 text-xs text-white/40 hover:text-white/80 pointer-coarse:rounded-lg pointer-coarse:bg-white/10 pointer-coarse:px-6 pointer-coarse:py-2.5 pointer-coarse:text-white/80">
-                      Next <kbd className="ml-1 pointer-coarse:hidden rounded bg-white/10 px-1">Space</kbd>
+                    <button onClick={advance} className="text-sm font-semibold hover:text-ink/70 pointer-coarse:px-6 pointer-coarse:py-2">
+                      Next <kbd className="ml-1 border border-ink/45 px-1 font-sans font-normal pointer-coarse:hidden">Space</kbd>
                     </button>
                   )}
-                </div>
+                </Verdict>
               )}
-              {q.notice && phase !== "feedback" && <div className="text-xs uppercase tracking-widest text-amber-300/80">{q.notice}</div>}
+              {q.notice && phase !== "feedback" && <div className="paper construction edge-3 px-3 py-1 text-sm [--sheet:var(--color-cut-orange)]">{q.notice}</div>}
             </div>
           </div>
           </div>
@@ -774,7 +787,7 @@ export default function Trainer() {
         <StatsView
           history={history}
           initial={statsInitial}
-          onBack={() => setStatus("home")}
+          onBack={() => turnPage(() => setStatus("home"))}
           onDelete={(date) => {
             const next = history.filter((h) => h.date !== date);
             saveHistory(next);
@@ -787,10 +800,11 @@ export default function Trainer() {
         <Summary
           onReview={
             lastSession !== undefined
-              ? () => {
-                  setStatsInitial(lastSession);
-                  setStatus("stats");
-                }
+              ? () =>
+                  turnPage(() => {
+                    setStatsInitial(lastSession);
+                    setStatus("stats");
+                  })
               : undefined
           }
           s={s}
@@ -799,7 +813,7 @@ export default function Trainer() {
           durationMs={elapsed}
           best={best}
           onAgain={start}
-          onHome={() => setStatus("home")}
+          onHome={() => turnPage(() => setStatus("home"))}
         />
       )}
 
@@ -807,10 +821,6 @@ export default function Trainer() {
         <BetStrategyPicker
           s={s}
           onCancel={() => setShowBetPicker(false)}
-          onSettings={() => {
-            setShowBetPicker(false);
-            setShowSettings(true);
-          }}
           onStart={(next) => {
             setShowBetPicker(false);
             setSettings(next);
@@ -823,7 +833,6 @@ export default function Trainer() {
         <ChartsPanel
           s={s}
           q={status === "running" || status === "paused" ? q : null}
-          onChange={setSettings}
           onClose={() => {
             setShowCharts(false);
             resume();
@@ -868,6 +877,25 @@ export default function Trainer() {
 
 // ---------------------------------------------------------------------------
 
+/** The marked slip: stamped as it lands, with confetti for every fifth in a row. */
+function Verdict({ ok, party, children }: { ok: boolean; party: boolean; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => (ref.current ? stampDown(ref.current, ok) : undefined), [ok]);
+  useEffect(() => {
+    if (!party) return;
+    const id = setTimeout(() => {
+      confetti(ref.current);
+      sfx.play("win");
+    }, 200);
+    return () => clearTimeout(id);
+  }, [party]);
+  return (
+    <div ref={ref} className="paper edge-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 px-4 py-2">
+      {children}
+    </div>
+  );
+}
+
 /** Short names so every counting system fits on one segmented control. */
 const SYSTEM_SHORT: Partial<Record<SystemId, string>> = { hiopt1: "HO I", hiopt2: "HO II", omega2: "Omega", halves: "Halves" };
 
@@ -881,11 +909,12 @@ function EdgeMeter({ edge }: { edge: number }) {
       className="flex items-center gap-2"
       title={`Estimated house edge with perfect basic strategy${ahead ? " (negative: the player has the edge)" : ""}. Scale ${lo}% to ${hi}%.`}
     >
-      <span className="text-[0.625rem] uppercase tracking-[0.14em] text-white/35">Edge</span>
-      <div className="relative h-1 w-14 rounded-full bg-gradient-to-r from-emerald-400/45 via-amber-300/45 to-rose-400/45">
-        <div className="absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/80" style={{ left: `${pos * 100}%` }} />
+      <span className="whitespace-nowrap text-xs text-ink/75">House edge</span>
+      {/* A paper ruler: green where you're ahead, then worse and worse. */}
+      <div className="relative h-2.5 w-12 @md:w-20" style={{ background: "var(--grain), linear-gradient(90deg, var(--color-cut-green) 17%, var(--color-cut-yellow) 17% 50%, var(--color-cut-red) 50%)" }}>
+        <div className="absolute -top-1 h-4 w-[0.16rem] -translate-x-1/2 rounded-full bg-ink" style={{ left: `${pos * 100}%` }} />
       </div>
-      <span className="text-[0.6875rem] tabular-nums text-white/55">
+      <span className="font-pencil text-lg leading-none">
         {ahead ? "−" : ""}
         {Math.abs(edge).toFixed(2)}%
       </span>
@@ -895,7 +924,7 @@ function EdgeMeter({ edge }: { edge: number }) {
 
 function IconButton({ onClick, title, children }: { onClick: () => void; title: string; children: ReactNode }) {
   return (
-    <button onClick={onClick} title={title} className="flex h-8 w-8 items-center justify-center rounded-md pointer-coarse:h-10 pointer-coarse:w-10 text-white/40 hover:bg-white/10 hover:text-white">
+    <button onClick={onClick} title={title} className="flex h-8 w-8 items-center justify-center transition-[rotate,scale] pointer-coarse:h-10 pointer-coarse:w-10 hover:-rotate-6 hover:scale-115 active:scale-95">
       {children}
     </button>
   );
@@ -930,41 +959,41 @@ function Hud({
 }) {
   const clock = sessionLimitMs ? fmtTime(sessionLimitMs - elapsed) : fmtTime(elapsed);
   return (
-    <header className="@container shrink-0 text-sm">
+    <header className="@container relative z-10 shrink-0 text-sm">
       {/* One line when there's room; otherwise the score drops below the buttons. */}
-      <div className="flex flex-wrap items-center justify-between gap-y-1 px-4 py-2 @3xl:px-5 @3xl:py-3">
-      <div className={`order-2 flex w-full items-baseline justify-between gap-3 whitespace-nowrap tabular-nums @md:justify-start @md:gap-5 @3xl:order-none @3xl:w-auto transition-opacity ${s.zenHud ? "opacity-0 hover:opacity-100" : "opacity-70"}`}>
+      <div className="flex flex-wrap items-center justify-between gap-y-1.5 px-3 pt-2 @3xl:px-5 @3xl:pt-3">
+      <div className={`paper edge-3 order-2 flex w-full items-center justify-between gap-3 whitespace-nowrap px-4 py-1 font-pencil text-lg leading-tight transition-opacity @md:w-auto @md:justify-start @md:gap-5 @3xl:order-none ${s.zenHud ? "opacity-0 hover:opacity-100" : ""}`}>
         {s.scoreMode === "bankroll" ? (
           <>
-            <span className={`font-medium ${stats.bank < s.bankroll ? "text-rose-200" : "text-white"}`}>{fmtMoney(stats.bank)}</span>
-            <span className="text-white/50">{stats.units === 0 ? "sitting out" : `bet ${fmtMoney(stats.units * s.unit)}`}</span>
+            <span className={`font-medium ${stats.bank < s.bankroll ? "text-neg" : "text-ink"}`}>{fmtMoney(stats.bank)}</span>
+            <span className="text-ink/75">{stats.units === 0 ? "sitting out" : `bet ${fmtMoney(stats.units * s.unit)}`}</span>
           </>
         ) : (
           <>
-            <span className="font-medium text-white">{stats.score.toLocaleString()}</span>
+            <span className="font-medium text-ink">{stats.score.toLocaleString()}</span>
             {/* EV lost only means something when you're deciding how to play hands. */}
             {(s.sessionType === "training" && (s.train.strategy || s.train.deviations)) && (
               <>
-                <span className="text-white/50" title="Expected value given up by your plays, in betting units">
+                <span className="text-ink/75" title="Expected value given up by your plays, in betting units">
                   <span className="hidden @md:inline">EV lost</span><span className="@md:hidden">−</span> {fmtUnits(stats.evLost)}
                 </span>
-                <span className="text-white/50" title="EV given up per hand decided">
+                <span className="text-ink/75" title="EV given up per hand decided">
                   {fmtUnits(stats.decisions ? stats.evLost / stats.decisions : 0)}/hand
                 </span>
               </>
             )}
           </>
         )}
-        <span className="text-white/50">
+        <span className="text-ink/75">
           {stats.correct}/{stats.total}
         </span>
-        <span className="text-white/50">{accuracy}%</span>
-        {stats.streak > 1 && <span className="text-emerald-300/80">{stats.streak} streak</span>}
+        <span className="text-ink/75">{accuracy}%</span>
+        {stats.streak > 1 && <span className="text-pos">{stats.streak} streak</span>}
       </div>
-      <div className="flex w-full items-center justify-between gap-3 @3xl:w-auto">
-        {s.showClock && <span className="tabular-nums text-white/50">{clock}</span>}
+      <div className="paper edge-2 flex w-full items-center justify-between gap-3 px-2 @3xl:w-auto">
+        {s.showClock && <span className="pl-1.5 font-pencil text-lg leading-none">{clock}</span>}
         {s.sessionMode === "questions" && (
-          <span className="tabular-nums text-white/40">
+          <span className="font-pencil text-lg leading-none">
             {stats.total}/{s.sessionQuestions}
           </span>
         )}
@@ -994,46 +1023,33 @@ function Hud({
   );
 }
 
-function TcBadge({ tc, rc, decks }: { tc?: number; rc?: number; decks?: number }) {
-  return (
-    <div className="rounded-full border border-white/15 bg-black/20 px-4 py-1 text-sm tabular-nums text-white/80">
-      {rc !== undefined && decks !== undefined ? (
-        <>
-          RC {fmtSigned(rc)} <span className="ml-3 text-white/55">{decksLeftLabel(decks)}</span>
-        </>
-      ) : (
-        <>TC {fmtSigned(tc ?? 0)}</>
-      )}
-    </div>
-  );
+function TcBadge({ tc }: { tc: number }) {
+  return <div className="paper px-4 py-1 text-sm">TC {fmtSigned(tc)}</div>;
 }
 
 function ActionButton({
   label,
-  sub,
   k,
   hint,
   onClick,
-  accent,
+  sheet,
 }: {
   label: string;
-  sub?: string;
   k?: string;
   hint: boolean;
   onClick: () => void;
-  /** colour class for the small marker above the label */
-  accent?: string;
+  /** colour of the paper it's cut from */
+  sheet?: string;
 }) {
   return (
     <button
       onClick={onClick}
-      className="group flex min-w-fit max-w-32 flex-1 flex-col items-center justify-center rounded-xl border border-white/15 bg-black/20 px-1 py-2.5 text-xs @md/stage:min-w-24 roomy:min-w-20 @md/stage:text-sm pointer-coarse:min-h-14 font-medium text-white/90 transition-colors hover:border-white/30 hover:bg-black/30 hover:text-white"
+      style={sheet ? ({ "--sheet": sheet } as React.CSSProperties) : undefined}
+      className="paper paper-button construction flex min-w-fit max-w-36 flex-1 flex-col items-center justify-center whitespace-nowrap px-2 py-1.5 font-cut text-xl leading-tight even:edge-3 @md/stage:px-3 @md/stage:py-2 @md/stage:text-2xl short:px-2 short:py-1 short:text-xl pointer-coarse:min-h-14"
     >
-      {accent && <span className={`mb-1.5 h-1 w-5 rounded-full opacity-80 group-hover:opacity-100 ${accent}`} />}
       <span>{label}</span>
-      {sub && <span className="text-[0.6875rem] font-normal opacity-70">{sub}</span>}
       {hint && k && (
-        <kbd className="mt-1 pointer-coarse:hidden rounded bg-black/25 px-1.5 font-sans text-[0.625rem] font-normal opacity-70 group-hover:opacity-100">{k}</kbd>
+        <kbd className="mt-0.5 border border-ink/50 px-1.5 font-sans text-[0.625rem] leading-tight pointer-coarse:hidden">{k}</kbd>
       )}
     </button>
   );
@@ -1041,8 +1057,7 @@ function ActionButton({
 
 type Tray = NonNullable<NumberQ["tray"]>;
 
-/** One card's entrance: an animation class and when it starts. */
-type Anim = { cls: string; delay: number } | null;
+type Anim = CardAnim | null;
 
 interface Timeline {
   dealer: Anim[];
@@ -1060,10 +1075,10 @@ interface Timeline {
 function dealTimeline(q: PlayQ | InsuranceQ, outcome: Outcome | undefined, full: boolean, stagger: number): Timeline {
   let step = 0;
   const sounds: Timeline["sounds"] = [];
-  const at = (name: SoundName, cls: string): Anim => {
+  const at = (kind: CardAnim["kind"]): Anim => {
     const delay = step++ * stagger;
-    sounds.push({ name, delay });
-    return { cls, delay };
+    sounds.push({ name: kind === "flip" ? "flip" : "card", delay });
+    return { kind, delay };
   };
   const t: Timeline = { dealer: [], hands: [], others: [], sounds };
   // A later decision in the same hand: the table is already dealt, only new cards arrive.
@@ -1071,21 +1086,21 @@ function dealTimeline(q: PlayQ | InsuranceQ, outcome: Outcome | undefined, full:
   const handCards = outcome ? outcome.hands.map((h) => h.cards.length) : later ? later.hands.map((h) => h.length) : [q.hand.length];
   t.hands = handCards.map((n) => Array<Anim>(n).fill(null));
   if (later && !outcome) {
-    for (let i = later.shown; i < q.hand.length; i++) t.hands[later.active][i] = at("card", "anim-deal");
+    for (let i = later.shown; i < q.hand.length; i++) t.hands[later.active][i] = at("deal");
     return t;
   }
 
   if ((!outcome || full) && !later) {
     const first = t.hands[0];
-    first[0] = at("card", "anim-deal");
-    t.dealer[0] = at("card", "anim-deal");
-    if (q.hand.length > 1 && (!outcome || outcome.hands.length === 1)) first[1] = at("card", "anim-deal");
-    if (!outcome) t.dealer[1] = at("card", "anim-deal");
-    for (let i = 2; i < q.hand.length; i++) first[i] = at("card", "anim-deal");
-    t.others = q.others.map(() => at("card", "anim-deal"));
+    first[0] = at("deal");
+    t.dealer[0] = at("deal");
+    if (q.hand.length > 1 && (!outcome || outcome.hands.length === 1)) first[1] = at("deal");
+    if (!outcome) t.dealer[1] = at("deal");
+    for (let i = 2; i < q.hand.length; i++) first[i] = at("deal");
+    t.others = q.others.map(() => at("deal"));
   }
   if (outcome) {
-    t.dealer[1] = at("flip", "anim-flip");
+    t.dealer[1] = at("flip");
     outcome.hands.forEach((h, hi) => {
       const from = later
         ? (later.hands[hi]?.length ?? 1)
@@ -1094,15 +1109,13 @@ function dealTimeline(q: PlayQ | InsuranceQ, outcome: Outcome | undefined, full:
           : full
             ? Math.max(2, q.hand.length)
             : q.hand.length;
-      for (let i = from; i < h.cards.length; i++) t.hands[hi][i] = at("card", "anim-deal");
+      for (let i = from; i < h.cards.length; i++) t.hands[hi][i] = at("deal");
     });
-    for (let i = 2; i < outcome.dealer.length; i++) t.dealer[i] = at("card", "anim-deal");
+    for (let i = 2; i < outcome.dealer.length; i++) t.dealer[i] = at("deal");
     if (outcome.net > 0) sounds.push({ name: "chips", delay: step * stagger + 120 });
   }
   return t;
 }
-
-const animProps = (a: Anim | undefined) => (a ? { className: a.cls, style: { animationDelay: `${a.delay}ms` } } : {});
 
 /** Remembers which deal was last voiced, so a re-render never repeats the sounds. */
 let lastDealSounds = "";
@@ -1156,6 +1169,30 @@ function QuestionView({
   const disabled = phase !== "answer";
   const tl = q.kind === "play" || q.kind === "insurance" ? dealTimeline(q, outcome, q.kind === "play" && !!q.watch, stagger) : null;
 
+  // Cards wait for the page to finish turning, and for a new shoe to be shuffled.
+  const holdMs = () => (turning() ? 420 * pace() : 0) + (q.shuffled && !outcome ? SHUFFLE_MS[s.animations] : 0);
+  const table = useRef<HTMLDivElement>(null);
+  const settled = !!outcome;
+  useLayoutEffect(
+    () => (table.current ? dealCards(table.current, holdMs()) : undefined),
+    // Once when the hand appears and once when it's played out; re-renders in between mustn't replay it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [q.id, settled],
+  );
+  // When a finished round leaves the table, its cards are swept to the discards.
+  const over = useRef(settled);
+  useLayoutEffect(() => {
+    over.current = settled;
+  }, [settled]);
+  useLayoutEffect(() => {
+    const el = table.current;
+    return () => {
+      if (el && over.current && !turning()) sweepCards(el);
+    };
+  }, []);
+  const flash = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => (flash.current ? flashCards(flash.current) : undefined), [flashIdx]);
+
   // Voice the deal: once when the hand appears and once when it's played out.
   useEffect(() => {
     if (!tl) return;
@@ -1164,7 +1201,8 @@ function QuestionView({
     lastDealSounds = key;
     // Sounds keep their rhythm even with animations off.
     const scale = stagger > 0 ? 1 : 0;
-    tl.sounds.forEach((x, i) => sfx.play(x.name, scale ? x.delay : i * 60));
+    const hold = holdMs();
+    tl.sounds.forEach((x, i) => sfx.play(x.name, hold + (scale ? x.delay : i * 60)));
   });
 
   // Each flashed card group gets a card sound.
@@ -1187,27 +1225,27 @@ function QuestionView({
     } as React.CSSProperties;
     return (
       <>
-        <div className="table-cards flex w-full flex-col items-center gap-3 short:row-span-2" data-tray={tray ? "" : undefined} style={vars}>
-          <div className="flex flex-col items-center gap-1">
+        <div ref={table} className="table-cards flex w-full flex-col items-center gap-3 short:row-span-2" data-tray={tray ? "" : undefined} style={vars}>
+          <div className="flex flex-col items-center gap-1.5">
             <CardRow n={outcome ? outcome.dealer.length : 2}>
               {outcome ? (
-                outcome.dealer.map((c, i) => <PlayingCard key={i} card={c} fourColor={fc} {...animProps(tl.dealer[i])} />)
+                outcome.dealer.map((c, i) => <PlayingCard key={i} card={c} fourColor={fc} anim={tl.dealer[i]} />)
               ) : (
                 <>
-                  <PlayingCard card={q.dealer} fourColor={fc} {...animProps(tl.dealer[0])} />
-                  <PlayingCard {...animProps(tl.dealer[1])} />
+                  <PlayingCard card={q.dealer} fourColor={fc} anim={tl.dealer[0]} />
+                  <PlayingCard anim={tl.dealer[1]} />
                 </>
               )}
             </CardRow>
-            <div className="h-4 text-[0.6875rem] leading-4 text-white/40">{outcome && `Dealer ${handValueLabel(outcome.dealer)}`}</div>
+            <div className="flex h-5 items-center text-xs">{outcome && <span className="paper px-2 leading-5">Dealer {handValueLabel(outcome.dealer)}</span>}</div>
           </div>
           <div className={`flex min-h-8 w-full items-center justify-center short:min-h-6 ${tray ? "" : "short:hidden"}`}>
             {q.showTc && q.tc !== undefined ? <TcBadge tc={q.tc} /> : tray}
           </div>
           {q.others.length > 0 && (
-            <div className="card-row card-row-small opacity-80" style={{ "--n": q.others.length } as React.CSSProperties}>
+            <div className="card-row card-row-small" style={{ "--n": q.others.length } as React.CSSProperties}>
               {q.others.map((c, i) => (
-                <PlayingCard key={i} card={c} size="small" fourColor={fc} {...animProps(tl.others[i])} />
+                <PlayingCard key={i} card={c} size="small" fourColor={fc} anim={tl.others[i]} />
               ))}
             </div>
           )}
@@ -1215,16 +1253,16 @@ function QuestionView({
             {hands.map((cards, hi) => {
               const result = outcome?.hands[hi];
               return (
-                <div key={hi} className={`flex flex-col items-center gap-1 transition-opacity ${active === null || hi === active ? "" : "opacity-40"}`}>
+                <div key={hi} className={`flex flex-col items-center gap-1.5 transition-opacity ${active === null || hi === active ? "" : "opacity-40"}`}>
                   <CardRow n={cards.length}>
                     {cards.map((c, i) => (
-                      <PlayingCard key={i} card={c} fourColor={fc} {...animProps(tl.hands[hi]?.[i])} />
+                      <PlayingCard key={i} card={c} fourColor={fc} anim={tl.hands[hi]?.[i]} />
                     ))}
                   </CardRow>
-                  <div className="h-4 whitespace-nowrap text-[0.6875rem] leading-4 tabular-nums text-white/45">
+                  <div className={`h-5 whitespace-nowrap px-2 text-xs leading-5 ${result || active !== null ? "paper" : ""}`}>
                     {result ? result.note : active === null ? null : hi === active ? `Hand ${hi + 1} of ${hands.length}` : handValueLabel(cards)}
                     {result && s.scoreMode === "bankroll" && wagerUnits !== 0 && (
-                      <span className={`ml-2 ${result.result > 0 ? "text-emerald-300" : result.result < 0 ? "text-rose-300" : "text-white/50"}`}>
+                      <span className={`ml-2 ${result.result > 0 ? "text-pos" : result.result < 0 ? "text-neg" : "text-ink/75"}`}>
                         {fmtMoney(result.result * s.unit, true)}
                       </span>
                     )}
@@ -1234,22 +1272,22 @@ function QuestionView({
             })}
           </div>
           {wagerUnits === undefined && outcome?.insurance !== undefined && s.scoreMode === "bankroll" && (
-            <div className="text-[0.6875rem] text-white/45">
-              Insurance <span className={outcome.insurance > 0 ? "text-emerald-300" : "text-rose-300"}>{fmtMoney(outcome.insurance * s.unit, true)}</span>
+            <div className="paper px-2 text-xs leading-5">
+              Insurance <span className={outcome.insurance > 0 ? "text-pos" : "text-neg"}>{fmtMoney(outcome.insurance * s.unit, true)}</span>
             </div>
           )}
           {wagerUnits !== undefined && (
             // The betting circle in front of the player, as on a real table.
             <div className="flex flex-col items-center gap-1" title="Your bet on this hand">
-              <div className="low:hidden flex h-[4.75rem] w-[4.75rem] items-end justify-center rounded-full border-2 border-dashed border-white/25 bg-black/10 pb-[0.875rem]">
+              <div className="cutout low:hidden flex h-[4.75rem] w-[4.75rem] items-end justify-center rounded-full pb-[0.875rem]">
                 {wagerUnits > 0 && <ChipStack chips={chipsFor(wagerUnits, s.unit)} unit={s.unit} size={44} />}
               </div>
-              <span className="text-[0.6875rem] leading-4 tabular-nums text-white/55">
-                {wagerUnits > 0 ? `$${wagerUnits * s.unit}` : "Sitting out"}
+              <span className="paper px-2 text-xs leading-5">
+                {wagerUnits > 0 ? `Bet $${wagerUnits * s.unit}` : "Sitting out"}
                 {outcome?.insurance !== undefined && s.scoreMode === "bankroll" && wagerUnits > 0 && (
                   <>
                     {" · Insurance "}
-                    <span className={outcome.insurance > 0 ? "text-emerald-300" : "text-rose-300"}>{fmtMoney(outcome.insurance * s.unit, true)}</span>
+                    <span className={outcome.insurance > 0 ? "text-pos" : "text-neg"}>{fmtMoney(outcome.insurance * s.unit, true)}</span>
                   </>
                 )}
               </span>
@@ -1257,19 +1295,19 @@ function QuestionView({
           )}
         </div>
         <div
-          className={`flex w-full max-w-xl roomy:max-w-md flex-wrap justify-center gap-2 transition-opacity ${disabled ? "pointer-events-none opacity-40" : ""} ${q.kind === "play" && q.watch ? "invisible" : ""}`}
+          className={`flex w-full max-w-xl flex-wrap justify-center gap-1.5 @md/stage:gap-2 transition-[filter] ${disabled ? "pointer-events-none brightness-95 saturate-[0.35]" : ""} ${q.kind === "play" && q.watch ? "invisible" : ""}`}
         >
           {q.kind === "play" ? (
             (["H", "S", "D", "P", "R"] as Action[]).map((a) =>
               q.allowed.includes(a) ? (
-                <ActionButton key={a} label={ACTION_LABEL[a]} k={ACTION_KEYS[a]} hint={s.keyHints} accent={ACTION_ACCENT[a]} onClick={() => onAnswer(a)} />
+                <ActionButton key={a} label={ACTION_LABEL[a]} k={ACTION_KEYS[a]} hint={s.keyHints} sheet={ACTION_SHEET[a]} onClick={() => onAnswer(a)} />
               ) : null,
             )
           ) : (
             <>
-              <div className="w-full text-center text-sm text-white/60">Insurance?</div>
-              <ActionButton label="Insure" k="Y" hint={s.keyHints} onClick={() => onAnswer(true)} />
-              <ActionButton label="No" k="N" hint={s.keyHints} onClick={() => onAnswer(false)} />
+              <div className="flex w-full justify-center"><span className="paper px-3 py-0.5 text-sm">Insurance?</span></div>
+              <ActionButton label="Insure" k="Y" sheet="var(--color-cut-green)" hint={s.keyHints} onClick={() => onAnswer(true)} />
+              <ActionButton label="No" k="N" sheet="var(--color-cut-red)" hint={s.keyHints} onClick={() => onAnswer(false)} />
             </>
           )}
         </div>
@@ -1309,12 +1347,12 @@ function QuestionView({
     const group = q.flash.slice(flashIdx, flashIdx + s.flashGroup);
     return (
       <div className="flex flex-col items-center gap-6">
-        <div key={flashIdx} className="flash-cards flex gap-2" style={{ "--n": Math.min(s.flashGroup, q.flash.length) } as React.CSSProperties}>
+        <div key={flashIdx} ref={flash} className="flash-cards flex gap-2" style={{ "--n": Math.min(s.flashGroup, q.flash.length) } as React.CSSProperties}>
           {group.map((c, i) => (
-            <PlayingCard key={i} card={c} fourColor={fc} className="anim-flash" style={{ animationDelay: `${i * 40}ms` }} />
+            <PlayingCard key={i} card={c} fourColor={fc} />
           ))}
         </div>
-        <div className="text-xs tabular-nums text-white/30">
+        <div className="paper px-3 py-0.5 font-pencil text-lg leading-tight">
           {Math.min(flashIdx + s.flashGroup, q.flash.length)}/{q.flash.length}
         </div>
       </div>
@@ -1322,11 +1360,11 @@ function QuestionView({
   }
 
   const inputCls =
-    "w-40 rounded-xl border border-white/15 bg-black/20 px-4 py-3 text-center text-2xl tabular-nums outline-none focus:border-emerald-400/60";
+    "w-40 border-b-[0.16rem] border-dashed border-ink bg-transparent px-2 pb-1 pt-0 text-center font-pencil text-5xl leading-none outline-none placeholder:text-ink/30 focus:border-solid";
 
   return (
     <form
-      className={`flex flex-col items-center gap-4 ${q.tray ? "short:grid short:grid-cols-[auto_auto] short:gap-x-10" : ""}`}
+      className={`paper edge-2 flex flex-col items-center gap-4 px-10 py-7 low:gap-2.5 low:py-4 short:py-3 ${q.tray ? "short:grid short:grid-cols-[auto_auto] short:gap-x-10" : ""}`}
       onSubmit={(e) => {
         e.preventDefault();
         onSubmitNumbers();
@@ -1334,12 +1372,12 @@ function QuestionView({
     >
       {q.tray && (
         <div className="short:row-span-3">
-          <DiscardTray tray={q.tray} decks={s.decks} reveal={phase === "feedback"} height="clamp(7rem, 100cqh - 22rem, 22rem)" />
+          <DiscardTray tray={q.tray} decks={s.decks} reveal={phase === "feedback"} height="clamp(6rem, 100cqh - 27rem, 22rem)" />
         </div>
       )}
       <div className="text-center">
-        <div className="text-xl text-white/85">{q.prompt}</div>
-        {q.sub && <div className="mt-1 text-sm text-white/45">{q.sub}</div>}
+        <div className="font-cut text-3xl leading-tight">{q.prompt}</div>
+        {q.sub && <div className="mt-1 text-sm text-ink/75">{q.sub}</div>}
       </div>
       <input
         ref={input1}
@@ -1360,8 +1398,8 @@ function QuestionView({
       {q.second && (
         <>
           <div className="text-center">
-            <div className="text-white/80">{q.second.prompt}</div>
-            {q.second.sub && <div className="text-sm text-white/45">{q.second.sub}</div>}
+            <div className="font-cut text-2xl leading-tight">{q.second.prompt}</div>
+            {q.second.sub && <div className="text-sm text-ink/75">{q.second.sub}</div>}
           </div>
           <input
             ref={input2}
@@ -1376,7 +1414,7 @@ function QuestionView({
         </>
       )}
       {!disabled && (
-        <button className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-medium text-white hover:bg-emerald-400 pointer-coarse:px-8 pointer-coarse:py-3 pointer-coarse:text-sm">
+        <button className="paper paper-button construction edge-3 flex items-center gap-2 px-6 py-2 font-cut text-xl leading-none [--sheet:var(--color-cut-yellow)] pointer-coarse:px-8 pointer-coarse:py-3">
           Submit <CornerDownLeft size="0.8125rem" />
         </button>
       )}
@@ -1385,7 +1423,7 @@ function QuestionView({
 }
 
 // Card edges: a thin line every few pixels, like a real stack seen from the side.
-const cardEdges = (dir: "top" | "right") => `repeating-linear-gradient(to ${dir}, rgba(255,255,255,0.92) 0 2px, rgba(180,180,180,0.9) 2px 3px)`;
+const cardEdges = (dir: "top" | "right") => `repeating-linear-gradient(to ${dir}, #f9f7f1 0 2px, #b5aa97 2px 3px)`;
 
 /** Side-on discard tray: the stack's height is all you get, plus a one-deck stack for scale. */
 function DiscardTray({ tray, decks, reveal, height }: { tray: Tray; decks: number; reveal: boolean; /** any CSS length */ height: string }) {
@@ -1393,22 +1431,22 @@ function DiscardTray({ tray, decks, reveal, height }: { tray: Tray; decks: numbe
   return (
     <div className="flex items-end gap-6" style={{ "--h": height } as React.CSSProperties}>
       <div className="flex flex-col items-center gap-1.5">
-        <div className="relative h-(--h) w-[calc(var(--h)/2)] rounded-b-md border-x-2 border-b-2 border-white/25 bg-black/25">
+        <div data-tray-target className="cutout relative h-(--h) w-[calc(var(--h)/2)] rounded-[0.2rem] border-x-[0.4rem] border-b-[0.5rem] border-kraft">
           <div className="absolute inset-x-1 bottom-0 rounded-sm" style={{ height: `${played * 100}%`, background: cardEdges("top") }} />
           {reveal &&
             Array.from({ length: decks - 1 }, (_, i) => (
               // Marked in decks left, which is what was asked.
-              <div key={i} className="absolute inset-x-0 z-10 border-t-2 border-dashed border-amber-500" style={{ bottom: `${((i + 1) / decks) * 100}%` }}>
-                <span className="absolute -right-5 -top-2.5 text-[0.6875rem] tabular-nums text-amber-200">{decks - i - 1}</span>
+              <div key={i} className="absolute inset-x-0 z-10 border-t-2 border-dashed border-cut-red" style={{ bottom: `${((i + 1) / decks) * 100}%` }}>
+                <span className="absolute -right-6 -top-3 font-pencil text-lg leading-none text-neg">{decks - i - 1}</span>
               </div>
             ))}
         </div>
-        <span className="text-[0.6875rem] text-white/40">Discards</span>
+        <span className="paper px-2 text-xs leading-5">Discards</span>
       </div>
       {decks > 1 && (
-        <div className="flex flex-col items-center gap-1.5 opacity-70">
+        <div className="flex flex-col items-center gap-1.5">
           <div className="w-[calc(var(--h)/5.5)] rounded-sm" style={{ height: `calc(var(--h) / ${decks})`, background: cardEdges("top") }} />
-          <span className="whitespace-nowrap text-[0.6875rem] text-white/40">1 deck</span>
+          <span className="paper whitespace-nowrap px-2 text-xs leading-5">1 deck</span>
         </div>
       )}
     </div>
@@ -1419,15 +1457,15 @@ function DiscardTray({ tray, decks, reveal, height }: { tray: Tray; decks: numbe
 function FlatTray({ tray, decks }: { tray: Tray; decks: number }) {
   return (
     <div className="flex w-full max-w-sm items-center gap-3 roomy:hidden" title="Discard tray">
-      <span className="text-[0.6875rem] text-white/40">Discards</span>
+      <span className="paper px-2 text-xs leading-5">Discards</span>
       <div className="flex-1">
-        <div className="relative h-6 rounded-r-md border-y-2 border-r-2 border-white/25 bg-black/25">
+        <div data-tray-target className="cutout relative h-6 rounded-[0.2rem] border-y-[0.16rem] border-r-[0.3rem] border-kraft">
           <div className="absolute inset-y-0.5 left-0 rounded-sm" style={{ width: `${(tray.played / tray.total) * 100}%`, background: cardEdges("right") }} />
         </div>
         {decks > 1 && (
-          <div className="mt-1 flex items-center gap-1.5 opacity-70">
+          <div className="mt-1 flex items-center gap-1.5">
             <div className="h-1.5 rounded-sm" style={{ width: `${100 / decks}%`, background: cardEdges("right") }} />
-            <span className="text-[0.625rem] leading-none text-white/50">1 deck</span>
+            <span className="paper px-1.5 text-[0.6875rem] leading-4">1 deck</span>
           </div>
         )}
       </div>
@@ -1452,13 +1490,8 @@ function DuelView({ q, s, phase, onAnswer }: { q: DuelQ; s: Settings; phase: Pha
       key={i}
       disabled={phase !== "answer"}
       onClick={() => onAnswer(i)}
-      className={`group flex flex-col items-center gap-3 rounded-2xl border px-3 py-4 short:py-2 @xl/stage:px-6 transition-colors ${
-        reveal
-          ? q.answer === i
-            ? "border-emerald-400/60 bg-emerald-500/10"
-            : "border-white/10 bg-black/10 opacity-70"
-          : "border-white/15 bg-black/20 hover:border-white/35 hover:bg-black/30"
-      }`}
+      style={{ "--sheet": reveal ? (q.answer === i ? "var(--color-cut-green)" : "#cfc8b8") : "var(--color-sheet)" } as React.CSSProperties}
+      className={`paper paper-button disabled:opacity-100! construction flex flex-col items-center gap-3 px-3 py-4 @xl/stage:px-6 short:py-2 ${i ? "edge-3" : "edge-2"}`}
     >
       <PlayingCard card={x.dealer} fourColor={s.fourColor} />
       <div className="flex gap-1.5">
@@ -1469,24 +1502,24 @@ function DuelView({ q, s, phase, onAnswer }: { q: DuelQ; s: Settings; phase: Pha
       <div className="h-9 text-center text-xs tabular-nums">
         {reveal ? (
           <>
-            <div className="text-white/60">{ACTION_LABEL[x.play]}</div>
-            <div className={`text-sm font-medium ${x.ev >= 0 ? "text-emerald-300" : "text-rose-300"}`}>{fmtEv(x.ev)}</div>
+            <div>{ACTION_LABEL[x.play]}</div>
+            <div className="font-pencil text-2xl leading-none">{fmtEv(x.ev)}</div>
           </>
         ) : (
-          s.keyHints && <kbd className="pointer-coarse:hidden rounded bg-black/25 px-1.5 font-sans text-[0.625rem] text-white/60">{i + 1}</kbd>
+          s.keyHints && <kbd className="border border-ink/50 px-1.5 font-sans pointer-coarse:hidden">{i + 1}</kbd>
         )}
       </div>
     </button>
   );
   return (
     <div className="duel-cards flex flex-col items-center gap-5 short:gap-2">
-      <div className="text-center">
-        <div className="text-xl text-white/85">Which spot is worth more?</div>
-        <div className="mt-1 text-sm text-white/45">Both played perfectly, neutral count</div>
+      <div className="paper edge-4 px-6 py-2 text-center">
+        <div className="font-cut text-3xl leading-tight">Which spot is worth more?</div>
+        <div className="mt-1 text-sm text-ink/75">Both played perfectly, neutral count</div>
       </div>
       <div className="flex items-center justify-center gap-2 @xl/stage:gap-5">
         {spot(q.spots[0], 0)}
-        <span className="hidden text-xs uppercase tracking-widest text-white/30 @xl/stage:block">vs</span>
+        <CutWord text="or" className="hidden text-4xl @xl/stage:block" />
         {spot(q.spots[1], 1)}
       </div>
     </div>
@@ -1502,8 +1535,6 @@ function Home({
   onSettings,
   onCharts,
   onStats,
-  history,
-  best,
   error,
 }: {
   s: Settings;
@@ -1514,8 +1545,6 @@ function Home({
   onStart: () => void;
   onSettings: () => void;
   onCharts: () => void;
-  history: SessionRecord[];
-  best: number;
   error: string | null;
 }) {
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setSettings({ ...s, [k]: v });
@@ -1530,48 +1559,96 @@ function Home({
   const countingOpen = training ? s.train.count || s.train.bet || s.train.deviations : s.exercise === "flash";
   const preset = matchPreset(s);
   const [allPresets, setAllPresets] = useState(false);
-  const label = "mb-2 text-[0.6875rem] uppercase tracking-[0.14em] text-white/40";
+  const label = "mb-2 whitespace-nowrap text-sm font-semibold";
+  const root = useRef<HTMLDivElement>(null);
+  const page = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => (root.current ? popUpHome(root.current) : undefined), []);
+  const ticket = (
+    <div data-depth="22" className="relative flex flex-col items-center">
+      <button data-ticket onClick={onStart} disabled={!canStart} className="paper-button flex h-[4.75rem] items-stretch text-left" style={{ filter: "drop-shadow(0.1rem 0.25rem 0.2rem rgb(43 30 10 / 0.42))" }}>
+        <span className="ticket-body stock-rough flex flex-col justify-center bg-cut-yellow pl-9 pr-8">
+          <span className="font-cut text-5xl font-black leading-none">Start</span>
+        </span>
+        <span data-stub className="block">
+          <span className="ticket-stub stock-rough flex h-full w-[4.5rem] items-center justify-center bg-cut-red">
+            <Play size="1.5rem" fill="currentColor" />
+          </span>
+        </span>
+      </button>
+      {(error || problem) && <span className="paper absolute bottom-full left-1/2 z-20 mb-2 w-max max-w-64 -translate-x-1/2 px-3 py-1 text-center text-sm text-neg">{error ?? problem}</span>}
+    </div>
+  );
 
   return (
-    <div className="@container flex min-h-0 flex-1 flex-col">
-      <header className="flex shrink-0 justify-end gap-1 px-4 py-2 @md:px-5 @md:py-3">
-        <IconButton onClick={onStats} title="Stats and session reviews">
-          <BarChart3 size="1rem" />
-        </IconButton>
-        <IconButton onClick={onCharts} title="Charts (C)">
-          <TableProperties size="1rem" />
-        </IconButton>
-        <IconButton onClick={onSettings} title="Settings">
-          <SettingsIcon size="1rem" />
-        </IconButton>
+    <div ref={root} className="[container:home/size] relative flex min-h-0 flex-1 flex-col">
+      <header className="flex shrink-0 justify-end px-4 pt-3 @md:px-5">
+        <div data-depth="14"><div className="paper edge-2 flex gap-1 px-2">
+          <IconButton onClick={onStats} title="Stats and session reviews">
+            <BarChart3 size="1rem" />
+          </IconButton>
+          <IconButton onClick={onCharts} title="Charts (C)">
+            <TableProperties size="1rem" />
+          </IconButton>
+          <IconButton onClick={onSettings} title="Settings">
+            <SettingsIcon size="1rem" />
+          </IconButton>
+        </div></div>
       </header>
 
-      {/* Only the options scroll, so Start is always in view. */}
-      <div className="flex min-h-0 flex-1 flex-col justify-center @md:pb-4">
-        <div className="min-h-0 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-xl flex-col gap-7 px-4 pb-4 @md:gap-9 @md:px-6">
-        <h1 className="text-3xl font-light tracking-tight">Joe’s Blackjack Trainer</h1>
-
-        <div className="space-y-6">
-          <div className="inline-grid grid-cols-2 gap-1 self-start rounded-lg bg-black/20 p-0.5">
-            {(
-              [
-                ["training", "Training"],
-                ["exercise", "Drills"],
-              ] as const
-            ).map(([id, name]) => (
+      {/* Wide: the pop-up on the left, the form on the right. Narrow: one column. Only the form scrolls. */}
+      <div className="flex min-h-0 flex-1 flex-col wide:grid wide:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] wide:gap-8 wide:px-6 @5xl:px-10 @6xl:mx-auto @6xl:w-full @6xl:max-w-7xl">
+        <div className="hidden min-h-0 flex-col items-center justify-center gap-5 pb-6 [container-type:size] wide:flex">
+          <Title />
+          <PopUpFan />
+          {ticket}
+        </div>
+        <div data-scroll className="min-h-0 overflow-y-auto overflow-x-hidden">
+        <div className="mx-auto flex w-full max-w-xl flex-col gap-5 px-4 pb-8 pt-4 @md:px-6 wide:px-3 wide:pt-[max(1rem,calc((100cqh-48rem)/2))]">
+        <div className="wide:hidden"><Title small /></div>
+        <div data-depth="16">
+        <div data-sheet>
+        {/* A spiral notebook with a tabbed section each for training and drills. */}
+        <div data-pad className="relative isolate">
+        <div className="absolute inset-0 -z-20 -mr-1.5 -mb-1.5 mt-9 -ml-1"><div className="backing corrugated [--edge:var(--cut-1)]" /></div>
+        {[0, 1].map((i) => (
+          <div key={i} data-under className={`absolute inset-0 -z-10 mt-10 ${i ? "-rotate-[0.3deg]" : "rotate-[0.5deg]"}`}>
+            <div data-under-blow className="absolute inset-0">
+              <div className={`backing ${i ? "[--edge:var(--cut-4)] [--sheet:#eeebe2]" : "[--edge:var(--cut-3)] [--sheet:#e4e0d4]"}`} />
+            </div>
+          </div>
+        ))}
+        <div data-wire className="spiral pointer-events-none absolute -left-3 bottom-3 top-14 z-20 w-10" aria-hidden />
+        <div ref={page} className="relative isolate pt-11">
+        <div role="tablist" aria-label="What to practise" className="absolute inset-x-0 top-0 flex gap-1.5 pl-12 @md:pl-14">
+          {(
+            [
+              ["training", "Training", "var(--color-cut-yellow)", "edge-2"],
+              ["exercise", "Drills", "var(--color-cut-blue)", "edge-3"],
+            ] as const
+          ).map(([v, name, colour, edge]) => {
+            const on = s.sessionType === v;
+            return (
               <button
-                key={id}
-                onClick={() => set("sessionType", id)}
-                className={`rounded-md px-5 py-1.5 text-sm font-medium transition-colors ${
-                  s.sessionType === id ? "bg-white text-zinc-900 shadow" : "text-white/60 hover:text-white"
-                }`}
+                key={v}
+                type="button"
+                role="tab"
+                aria-selected={on}
+                data-tab={on ? "front" : "behind"}
+                onClick={() => !on && flipPage(page.current!, root.current!, v === "exercise", () => flushSync(() => set("sessionType", v)))}
+                className={`paper construction ${edge} h-14 px-5 pb-3 font-cut text-2xl leading-none transition-[translate] @md:px-7 ${on ? "" : "translate-y-1.5 hover:translate-y-0.5"}`}
+                style={{ "--sheet": on ? colour : `color-mix(in srgb, ${colour} 78%, #6d5f48)` } as React.CSSProperties}
               >
                 {name}
               </button>
-            ))}
-          </div>
+            );
+          })}
+        </div>
+        <div className="relative isolate flex flex-col gap-6 pb-6 pl-12 pr-4 pt-7 @md:pl-14 @md:pr-5">
+        <div className={`backing lined [--edge:var(--cut-2)] ${training ? "" : "[--sheet:#eaf1f5]"}`} />
+        {/* The margin. */}
+        <div className="pointer-events-none absolute inset-y-0.5 left-10 -z-1 w-[0.06rem] bg-[rgb(200_70_60/0.45)] @md:left-11" aria-hidden />
 
+        <div className="space-y-6">
           {/* Both panels share one grid cell so switching never changes the page height. */}
           <div className="grid">
             <div className={`[grid-area:1/1] ${training ? "" : "invisible"}`} aria-hidden={!training}>
@@ -1609,7 +1686,7 @@ function Home({
             </div>
           </div>
           <div>
-            <div className="mb-2 flex items-center justify-between gap-4">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
               <div className={label.replace("mb-2 ", "")}>House rules</div>
               <EdgeMeter edge={houseEdge(s)} />
             </div>
@@ -1633,28 +1710,25 @@ function Home({
                 type="button"
                 onClick={() => setAllPresets((x) => !x)}
                 aria-expanded={allPresets}
-                className="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-sm text-white/45 hover:text-white"
+                className="flex items-center gap-1 px-2 py-1.5 text-sm text-ink/80 hover:text-ink hover:underline hover:decoration-dashed hover:underline-offset-4"
               >
                 {allPresets ? "Fewer" : `More (${PRESETS.filter((p) => !p.main && p.id !== preset?.id).length})`}
                 <ChevronDown size="0.875rem" className={`transition-transform ${allPresets ? "rotate-180" : ""}`} />
               </button>
-            </div>
-            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              {ruleTags(s).map((t) => (
-                <span key={t} className="rounded-full bg-black/20 px-2.5 py-0.5 text-[0.6875rem] text-white/60">
-                  {t}
-                </span>
-              ))}
-              <button onClick={onSettings} className="ml-1 text-[0.6875rem] text-white/45 underline-offset-2 hover:text-white hover:underline">
+              <button type="button" onClick={onSettings} className="px-2 py-1.5 text-sm text-ink/80 underline decoration-dashed underline-offset-4 hover:text-ink">
                 Edit rules
               </button>
             </div>
+            {/* Always two lines tall: rule sets differ in length. */}
+            <p className="mt-3 min-h-[3.25em] text-[0.8125rem] leading-relaxed text-ink/80">
+              {ruleTags(s).join(", ")}.
+            </p>
           </div>
         </div>
 
         {/* One label column; rows that don't apply dim rather than disappear, so nothing shifts. */}
-        <div className="grid items-center justify-start justify-items-start gap-x-3 gap-y-1.5 text-sm *:even:mb-2 @md:grid-cols-[6rem_auto] @md:gap-y-3 @md:*:even:mb-0">
-          <span className="text-white/45">Session</span>
+        <div className="grid items-center justify-start justify-items-start gap-x-3 gap-y-1 border-t border-dashed border-ink/40 pt-5 text-sm *:even:mb-2 @md:grid-cols-[6rem_auto] @md:gap-y-1.5 @md:*:even:mb-0">
+          <span className="font-semibold">Session</span>
           <Segmented
             value={s.sessionMode === "endless" ? "endless" : s.sessionMode === "timed" ? `t${s.sessionMinutes}` : `q${s.sessionQuestions}`}
             onChange={(v) => {
@@ -1673,14 +1747,14 @@ function Home({
             ]}
           />
 
-          <span className="text-white/45">Per hand</span>
+          <span className="font-semibold">Per hand</span>
           <Segmented
             value={s.decisionLimit}
             onChange={(v) => set("decisionLimit", v)}
             options={[0, 2, 3, 5, 10].map((n) => ({ value: n, label: n === 0 ? "Off" : `${n}s` }))}
           />
 
-          <span className="text-white/45">Score</span>
+          <span className="font-semibold">Score</span>
           <Segmented
             value={s.scoreMode}
             // Points is about drilling the best decisions, so it starts on targeted hands;
@@ -1692,7 +1766,7 @@ function Home({
             ]}
           />
 
-          <span className={`text-white/45 transition-opacity ${bankrollMode ? "" : "opacity-40"}`}>Bankroll</span>
+          <span className={`font-semibold transition-opacity ${bankrollMode ? "" : "opacity-40"}`}>Bankroll</span>
           <div className={`transition-opacity ${bankrollMode ? "" : "pointer-events-none opacity-30"}`} aria-disabled={!bankrollMode}>
             <Segmented
               value={s.bankroll}
@@ -1701,7 +1775,7 @@ function Home({
             />
           </div>
 
-          <span className={`text-white/45 transition-opacity ${dealingOpen ? "" : "opacity-40"}`}>Dealing</span>
+          <span className={`font-semibold transition-opacity ${dealingOpen ? "" : "opacity-40"}`}>Dealing</span>
           <div
             className={`transition-opacity ${dealingOpen ? "" : "pointer-events-none opacity-30"}`}
             aria-disabled={!dealingOpen}
@@ -1717,7 +1791,7 @@ function Home({
             />
           </div>
 
-          <span className={`text-white/45 transition-opacity ${playOpen ? "" : "opacity-40"}`}>Decisions</span>
+          <span className={`font-semibold transition-opacity ${playOpen ? "" : "opacity-40"}`}>Decisions</span>
           <div
             className={`transition-opacity ${playOpen ? "" : "pointer-events-none opacity-30"}`}
             aria-disabled={!playOpen}
@@ -1733,7 +1807,7 @@ function Home({
             />
           </div>
 
-          <span className={`text-white/45 transition-opacity ${countingOpen ? "" : "opacity-40"}`}>Counting</span>
+          <span className={`font-semibold transition-opacity ${countingOpen ? "" : "opacity-40"}`}>Counting</span>
           <div
             className={`transition-opacity ${countingOpen ? "" : "pointer-events-none opacity-30"}`}
             aria-disabled={!countingOpen}
@@ -1753,27 +1827,66 @@ function Home({
 
         </div>
         </div>
-
-        <div className="mx-auto flex w-full max-w-xl shrink-0 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-4 @md:px-6">
-          <button
-            onClick={onStart}
-            disabled={!canStart}
-            className="flex items-center gap-2 rounded-xl bg-emerald-400 px-8 py-3 text-sm font-semibold text-emerald-950 shadow-lg shadow-emerald-500/30 hover:bg-emerald-300 disabled:opacity-30"
-          >
-            <Play size="0.9375rem" fill="currentColor" />
-            Start
-          </button>
-          <button
-            onClick={onStats}
-            title={history.length ? `${history.length} sessions, best ${best.toLocaleString()} pts` : "No sessions yet"}
-            className="flex items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-5 py-3 text-sm font-medium text-white/75 hover:border-white/30 hover:text-white"
-          >
-            <BarChart3 size="0.9375rem" />
-            Stats
-          </button>
-          {(error || problem) && <span className="text-sm text-rose-300">{error ?? problem}</span>}
         </div>
+        </div>
+        </div>
+        </div>
+        </div>
+        <div className="flex shrink-0 justify-center px-4 pb-4 pt-1 wide:hidden">{ticket}</div>
+      </div>
+    </div>
+  );
+}
 
+function Title({ small }: { small?: boolean }) {
+  return (
+    <h1 aria-label="Joe’s Blackjack Trainer" data-depth="18" className="relative text-center">
+      <span data-depth="8" aria-hidden className="relative z-10 inline-block"><span data-strip className="inline-block -rotate-3">
+        <span className={`paper construction edge-3 inline-block px-4 font-cut leading-snug [--texture:linear-gradient(transparent_calc(100%-0.06rem),rgb(62_108_176/0.35)_0)_0_0/100%_0.7rem,var(--grain)] [--sheet:var(--color-cut-yellow)] ${small ? "text-2xl" : "text-4xl"}`}>Joe’s</span>
+      </span></span>
+      <span className={`-mt-[0.12em] block font-black leading-[0.95] ${small ? "text-[min(6rem,19.5cqw)]" : "text-[min(7.25rem,23cqw)]"}`}>
+        <CutWord text="Blackjack" paper="lined-narrow" />
+      </span>
+      <span data-depth="10" aria-hidden className="relative z-10 -mt-[0.1em] inline-block"><span data-strip className="inline-block">
+        <span className={`translate-x-1/2 rotate-2 paper edge-4 inline-block px-4 font-cut leading-snug [--texture:linear-gradient(transparent_calc(100%-0.06rem),rgb(62_108_176/0.35)_0)_0_0/100%_0.7rem,var(--grain)] [--sheet:var(--color-cut-red)] ${small ? "text-2xl" : "text-4xl"}`}>Trainer</span>
+      </span></span>
+    </h1>
+  );
+}
+
+/** A blackjack dealt in front of a fan of face-down cards. */
+function PopUpFan() {
+  const fan = [-38, -19, 0, 19, 38];
+  return (
+    <div className="relative isolate -mb-5 mt-2 h-[14.5rem] w-full max-w-md [--card-w:7.75rem] [@container(max-height:34rem)]:hidden" aria-hidden>
+      <div data-depth="16" className="absolute inset-x-0 bottom-0 flex justify-center">
+        <div data-packet className="relative h-[12rem] w-(--card-w)">
+          {fan.map((deg) => (
+            <div key={deg} data-fan-card className="absolute inset-x-0 top-0" style={{ transform: `translateX(${deg * 0.09}rem) rotate(${deg}deg)`, transformOrigin: "50% 125%" }}>
+              <div data-fan-blow>
+                <PlayingCard />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div data-depth="30" className="absolute inset-x-0 bottom-0 flex justify-center">
+        <div className="relative h-[11rem] w-(--card-w) [--lift:0.12]">
+          {(
+            [
+              [-9, "A", "s"],
+              [13, "J", "h"],
+            ] as const
+          ).map(([deg, rank, suit], i) => (
+            <div key={rank} data-dealt className="absolute inset-x-0 top-3" style={{ transform: `translateX(${i ? 2.6 : -2.6}rem) rotate(${deg}deg)`, transformOrigin: "50% 110%" }}>
+              <div data-sway>
+                <div data-fan-blow>
+                  <PlayingCard card={{ rank, suit }} />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -1783,12 +1896,10 @@ function BetStrategyPicker({
   s,
   onStart,
   onCancel,
-  onSettings,
 }: {
   s: Settings;
   onStart: (next: Settings) => void;
   onCancel: () => void;
-  onSettings: () => void;
 }) {
   const current = matchBetPreset(s);
   // Options: the presets, plus the user's own ramp when it isn't one of them.
@@ -1823,16 +1934,21 @@ function BetStrategyPicker({
   }, []);
 
   const tc = ["≤1", "2", "3", "4", "5", "6+"];
+  const panel = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => (panel.current ? tossSheet(panel.current) : undefined), []);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-[min(1.5rem,2vw)] backdrop-blur-[2px]" onMouseDown={onCancel}>
+    <div data-dialog className="fixed inset-0 z-50 flex items-center justify-center bg-[#2b1e0a]/45 p-[min(1.5rem,2vw)]" onMouseDown={onCancel}>
       <div
-        className="@container max-h-full w-full max-w-lg overflow-y-auto rounded-2xl border border-white/10 bg-zinc-950 p-4 sm:p-6 text-white shadow-2xl"
+        ref={panel}
+        className="relative isolate flex max-h-full w-full max-w-lg"
         onMouseDown={(e) => e.stopPropagation()}
         role="dialog"
         aria-label="Choose a betting strategy"
       >
-        <h2 className="text-lg font-medium">Choose your betting strategy</h2>
-        <p className="mt-1 text-xs text-white/45">
+        <div className="backing" />
+        <div className="@container w-full overflow-y-auto p-4 sm:p-7">
+        <h2 className="font-cut text-3xl leading-tight">Choose your betting strategy</h2>
+        <p className="mt-1 text-xs text-ink/75">
           You&apos;ll place chips before each hand. One unit is ${s.unit}.
         </p>
 
@@ -1844,20 +1960,18 @@ function BetStrategyPicker({
                 key={o.id}
                 onClick={() => setSel(o.id)}
                 onDoubleClick={() => onStart(o.id === "custom" ? s : { ...s, ...o.bet, betPreset: o.id })}
-                className={`flex w-full flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border px-4 py-3 text-left transition-colors ${
-                  on ? "border-emerald-300 bg-emerald-400/15" : "border-white/10 bg-white/[0.03] hover:border-white/25"
-                }`}
+                className={`flex w-full flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 text-left ${on ? "paper construction edge-3 [--sheet:var(--color-cut-yellow)]" : "guide hover:border-ink"}`}
               >
-                {s.keyHints && <kbd className="pointer-coarse:hidden rounded bg-white/10 px-1.5 font-sans text-[0.625rem] text-white/55">{i + 1}</kbd>}
+                {s.keyHints && <kbd className="pointer-coarse:hidden rounded bg-ink/10 px-1.5 font-sans text-[0.625rem] text-ink/80">{i + 1}</kbd>}
                 <div className="min-w-0 flex-1 basis-40">
-                  <div className={`text-sm font-medium ${on ? "text-emerald-100" : "text-white/90"}`}>{o.name}</div>
-                  <div className="text-[0.6875rem] text-white/45">{o.blurb}</div>
+                  <div className="text-sm font-semibold">{o.name}</div>
+                  <div className="text-[0.6875rem] text-ink/75">{o.blurb}</div>
                 </div>
                 <div className="flex shrink-0 gap-1">
                   {o.bet.ramp.map((u, k) => (
-                    <div key={k} className="flex w-7 flex-col items-center rounded bg-black/30 py-0.5" title={`TC ${tc[k]}: ${u} unit${u === 1 ? "" : "s"}`}>
-                      <span className="text-[0.5rem] text-white/35">{tc[k]}</span>
-                      <span className="text-xs tabular-nums text-white/85">{u}</span>
+                    <div key={k} className="flex w-7 flex-col items-center border border-ink/30 py-0.5" title={`TC ${tc[k]}: ${u} unit${u === 1 ? "" : "s"}`}>
+                      <span className="text-[0.5625rem]">{tc[k]}</span>
+                      <span className="font-pencil text-base leading-none">{u}</span>
                     </div>
                   ))}
                 </div>
@@ -1865,25 +1979,16 @@ function BetStrategyPicker({
             );
           })}
         </div>
-        {choice.bet.wongOut && (
-          <p className="mt-3 text-xs text-white/45">
-            Sits out below a true count of {choice.bet.wongOutBelow > 0 ? "+" : ""}
-            {choice.bet.wongOutBelow}.
-          </p>
-        )}
-
-        <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
-          <button onClick={onSettings} className="text-xs text-white/50 underline-offset-2 hover:text-white hover:underline">
-            Fine-tune in Settings
-          </button>
+        <div className="mt-6 flex justify-end">
           <div className="flex gap-2">
-            <button onClick={onCancel} className="rounded-lg border border-white/15 px-4 py-2 text-sm text-white/70 hover:bg-white/10">
+            <button onClick={onCancel} className={BUTTON}>
               Cancel
             </button>
-            <button onClick={go} className="rounded-lg bg-emerald-400 px-5 py-2 text-sm font-semibold text-emerald-950 hover:bg-emerald-300">
+            <button onClick={go} className={BUTTON_MAIN}>
               Start
             </button>
           </div>
+        </div>
         </div>
       </div>
     </div>
@@ -1911,87 +2016,104 @@ function Summary({
 }) {
   const avg = stats.times.length ? stats.times.reduce((a, b) => a + b, 0) / stats.times.length : 0;
   const cats = Object.entries(stats.byCat) as [Category, { c: number; t: number }][];
+  const costed = stats.mistakes.some((m) => m.evLoss !== undefined);
   const bankroll = s.scoreMode === "bankroll";
   const net = stats.bank - s.bankroll;
   const heading = bankroll ? (stats.bank < s.unit ? "Busted" : net >= 0 ? "Walked away up" : "Walked away down") : stats.score >= best && stats.score > 0 ? "New best" : "Session complete";
+  const good = bankroll ? net >= 0 : stats.score >= best && stats.score > 0;
+  const slip = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => (slip.current ? printReceipt(slip.current) : undefined), []);
+  useEffect(() => {
+    if (!good || !stats.total) return;
+    const id = setTimeout(() => {
+      confetti(slip.current?.querySelector("[data-stamp]") ?? null, 60);
+      sfx.play("win");
+    }, 2100 * pace());
+    return () => clearTimeout(id);
+  }, [good, stats.total]);
+  const line = (k: string, v: ReactNode) => (
+    <div key={k} className="flex items-baseline gap-2">
+      <span>{k}</span>
+      <span className="flex-1 border-b-2 border-dotted border-ink/40" />
+      <span className="font-pencil text-xl leading-none">{v}</span>
+    </div>
+  );
   return (
-    <div className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center gap-8 px-4 py-8 sm:px-6 sm:py-12">
-      <div>
-        <div className="text-xs uppercase tracking-[0.2em] text-white/40">{heading}</div>
-        <div className="mt-2 flex items-baseline gap-4">
-          <span className="text-5xl font-light tabular-nums">{bankroll ? fmtMoney(stats.bank) : stats.score.toLocaleString()}</span>
-          {bankroll && <span className={`text-lg tabular-nums ${net >= 0 ? "text-emerald-300" : "text-rose-300"}`}>{fmtMoney(net, true)}</span>}
+    <div className="relative mx-auto flex w-full max-w-md flex-1 flex-col items-center justify-center gap-6 px-4 py-8">
+      <div ref={slip} className="relative w-full" style={{ filter: "drop-shadow(0.2rem 0.5rem 0.5rem rgb(43 30 10 / 0.42))" }}>
+        <div className="receipt space-y-5 bg-[#faf8f3] [background-image:var(--creases),var(--grain-fine)] [background-size:34rem_34rem,auto] px-6 pb-9 pt-7 text-sm @container">
+          <div className="text-center">
+            <div className="font-cut text-2xl leading-tight">Joe’s Blackjack Trainer</div>
+            <div className="text-xs text-ink/75">
+              {practisedLine(s)}, {fmtTime(durationMs)}
+            </div>
+          </div>
+          <div className="border-y-2 border-dashed border-ink/45 py-4 text-center">
+            <div className="font-cut text-6xl font-black leading-none">{bankroll ? fmtMoney(stats.bank) : stats.score.toLocaleString()}</div>
+            {bankroll ? <div className={`mt-1 font-pencil text-2xl leading-none ${net >= 0 ? "text-pos" : "text-neg"}`}>{fmtMoney(net, true)}</div> : <div className="mt-1 text-xs">points</div>}
+            <span data-stamp className={`stamped mt-3 inline-block -rotate-3 rounded border-[0.18rem] border-current px-3 py-1 text-2xl leading-none ${good ? "text-pos" : bankroll ? "text-neg" : "text-[#3a5f9f]"}`}>{heading}</span>
+          </div>
+          <div className="space-y-1.5">
+            {line("Accuracy", `${accuracy}%`)}
+            {line("Answered", `${stats.correct}/${stats.total}`)}
+            {line("Best streak", stats.bestStreak)}
+            {line("Average time", `${(avg / 1000).toFixed(1)}s`)}
+            {stats.decisions > 0 && line("EV lost", `${fmtUnits(stats.evLost)} (${fmtMoney(stats.evLost * s.unit)})`)}
+          </div>
+          {cats.length > 0 && (
+            <div className="space-y-2 border-t-2 border-dashed border-ink/45 pt-4">
+              {cats.map(([k, v]) => {
+                const pct = Math.round((v.c / v.t) * 100);
+                return (
+                  <div key={k} className="flex items-center gap-3 text-xs">
+                    <span className="w-24">{CAT_LABEL[k]}</span>
+                    <div className="h-2.5 flex-1 bg-ink/10">
+                      <div className={`stock-rough h-full ${pct >= 90 ? "bg-cut-green" : pct >= 70 ? "bg-cut-yellow" : "bg-cut-red"}`} style={{ width: `${pct}%` }} />
+                    </div>
+                    <span className="w-10 text-right font-pencil text-lg leading-none">{pct}%</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {stats.mistakes.length > 0 && (
+            <div className="border-t-2 border-dashed border-ink/45 pt-4">
+              <div className="mb-1 font-semibold">Mistakes</div>
+              <div className="-mr-2 max-h-52 overflow-y-auto pr-2">
+                <table className="w-full text-left text-xs [&_td]:py-1 [&_td]:align-baseline [&_td:not(:last-child)]:pr-3 [&_th:not(:last-child)]:pr-3">
+                  <thead className="text-ink/75 [&_th]:pb-1 [&_th]:font-normal">
+                    <tr>
+                      <th>Situation</th>
+                      <th>You</th>
+                      <th>Correct</th>
+                      {costed && <th className="text-right">EV lost</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {stats.mistakes.map((m, i) => (
+                      <tr key={i} title={m.explain}>
+                        <td>{m.situation}</td>
+                        <td className="text-neg">{m.given}</td>
+                        <td className="font-semibold text-pos">{m.correct}</td>
+                        {costed && <td className="whitespace-nowrap text-right font-pencil text-base leading-none">{m.evLoss === undefined ? "" : fmtUnits(m.evLoss)}</td>}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       </div>
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(6.5rem,1fr))] gap-4 text-sm">
-        {[
-          ["Accuracy", `${accuracy}%`],
-          ["Answered", `${stats.correct}/${stats.total}`],
-          ["Best streak", String(stats.bestStreak)],
-          ["Avg time", `${(avg / 1000).toFixed(1)}s`],
-        ].map(([k, v]) => (
-          <div key={k}>
-            <div className="text-xs text-white/40">{k}</div>
-            <div className="mt-1 tabular-nums">{v}</div>
-          </div>
-        ))}
-      </div>
-      {stats.decisions > 0 && (
-        <div className="text-sm text-white/60">
-          EV lost <span className="tabular-nums text-white">{fmtUnits(stats.evLost)}</span>
-          <span className="ml-2 text-white/40">
-            ({fmtMoney(stats.evLost * s.unit)} at ${s.unit}/unit over {stats.decisions} hands)
-          </span>
-        </div>
-      )}
-      {cats.length > 0 && (
-        <div className="space-y-2">
-          {cats.map(([k, v]) => {
-            const pct = Math.round((v.c / v.t) * 100);
-            return (
-              <div key={k} className="flex items-center gap-3 text-xs">
-                <span className="w-28 text-white/60">{CAT_LABEL[k]}</span>
-                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/10">
-                  <div className={`h-full rounded-full ${pct >= 90 ? "bg-emerald-400" : pct >= 70 ? "bg-amber-300" : "bg-rose-400"}`} style={{ width: `${pct}%` }} />
-                </div>
-                <span className="w-10 text-right tabular-nums text-white/80">{pct}%</span>
-                <span className="w-12 text-right tabular-nums text-white/35">
-                  {v.c}/{v.t}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      )}
-      {stats.mistakes.length > 0 && (
-        <div>
-          <div className="mb-2 text-[0.6875rem] uppercase tracking-[0.14em] text-white/35">Mistakes</div>
-          <div className="max-h-48 space-y-1 overflow-y-auto pr-2 text-xs">
-            {stats.mistakes.map((m, i) => (
-              <div key={i} className="flex justify-between gap-4 border-b border-white/5 py-1.5">
-                <span className="text-white/70">{m.explain}</span>
-                <span className="shrink-0 text-rose-300/70">
-                  you: {m.given}
-                  {m.evLoss !== undefined && <span className="ml-2 text-white/40">−{fmtUnits(m.evLoss)}</span>}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-      <div className="text-xs text-white/30">Session time {fmtTime(durationMs)}</div>
-      <div className="flex flex-wrap gap-3">
-        <button
-          onClick={onAgain}
-          className="flex items-center gap-2 rounded-xl bg-emerald-400 px-6 py-2.5 text-sm font-semibold text-emerald-950 shadow-lg shadow-emerald-500/30 hover:bg-emerald-300"
-        >
-          Again <CornerDownLeft size="0.9375rem" className="opacity-60" />
+      <div className="flex flex-wrap justify-center gap-3">
+        <button onClick={onAgain} className={`${BUTTON_MAIN} flex items-center gap-2`}>
+          Again <CornerDownLeft size="0.9375rem" />
         </button>
-        <button onClick={onHome} className="rounded-xl border border-white/15 px-6 py-2.5 text-sm text-white/70 hover:bg-white/10">
+        <button onClick={onHome} className={BUTTON}>
           Home
         </button>
         {onReview && (
-          <button onClick={onReview} className="rounded-xl border border-white/15 px-6 py-2.5 text-sm text-white/70 hover:bg-white/10">
+          <button onClick={onReview} className={BUTTON}>
             Review session
           </button>
         )}
@@ -1999,3 +2121,6 @@ function Summary({
     </div>
   );
 }
+
+/** What the session was, for the top of the receipt. */
+const practisedLine = (s: Settings) => (s.sessionType === "training" ? "Training" : EXERCISES.find((e) => e.id === s.exercise)!.label);

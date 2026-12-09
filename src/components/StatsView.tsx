@@ -1,7 +1,10 @@
 "use client";
 
 import { ArrowLeft, ArrowRight, Check, ChevronRight, Trash2, X } from "lucide-react";
-import { ReactNode, useMemo, useState } from "react";
+import { ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { CutWord } from "./paper";
+import { growStrips, pace, pullReport } from "@/lib/motion";
 import { fmtSigned } from "@/lib/engine";
 import { MistakeRecord, errorType, fmtUnits } from "@/lib/review";
 import { CATEGORY_LABEL, SessionRecord } from "@/lib/settings";
@@ -31,7 +34,7 @@ function DeleteButton({ onDelete, compact }: { onDelete: () => void; compact?: b
       onBlur={() => setArmed(false)}
       title="Delete session"
       className={`flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm transition-colors ${
-        armed ? "bg-rose-500/25 text-rose-200" : "text-white/40 hover:bg-white/10 hover:text-white/80"
+        armed ? "bg-cut-red text-ink" : "text-ink/75 hover:bg-ink/10 hover:text-ink/90"
       }`}
     >
       <Trash2 size="1rem" />
@@ -42,7 +45,7 @@ function DeleteButton({ onDelete, compact }: { onDelete: () => void; compact?: b
 
 function BackButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
-    <button onClick={onClick} className="-ml-2 mb-2 flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm text-white/60 hover:bg-white/10 hover:text-white">
+    <button onClick={onClick} className="paper paper-button mb-4 flex items-center gap-1.5 px-3 py-1.5 text-sm">
       <ArrowLeft size="1rem" /> {children}
     </button>
   );
@@ -50,11 +53,11 @@ function BackButton({ onClick, children }: { onClick: () => void; children: Reac
 
 function Panel({ title, hint, action, children }: { title: string; hint?: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <section className="rounded-2xl bg-black/20 p-4 @md:p-6">
+    <section data-slip className="paper squared edge-2 p-5 @md:p-7">
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h3 className="text-base font-medium">{title}</h3>
-          {hint && <p className="mt-0.5 text-sm text-white/50">{hint}</p>}
+          <h3 className="font-cut text-2xl leading-tight">{title}</h3>
+          {hint && <p className="mt-0.5 text-sm text-ink/75">{hint}</p>}
         </div>
         {action}
       </div>
@@ -71,13 +74,17 @@ interface Tile {
 }
 
 function Tiles({ items }: { items: Tile[] }) {
+  // All the figures are one size, small enough for the longest to fit its card. A character is about half as wide as it's tall.
+  const longest = Math.max(...items.map((x) => x.value.length));
+  // The width inside a card one column wide: its share of the page, less the gaps and its padding.
+  const room = `[--room:calc(50cqi-2.375rem)] ${items.length === 3 ? "@2xl:[--room:calc(33.3cqi-2.5rem)]" : "@2xl:[--room:calc(25cqi-2.5625rem)]"}`;
   return (
     <div className={`grid grid-cols-2 gap-3 ${items.length === 3 ? "@2xl:grid-cols-3" : "@2xl:grid-cols-4"}`}>
       {items.map((x, i) => (
-        <div key={x.label} className={`rounded-2xl bg-black/20 p-4 ${items.length === 3 && i === 2 ? "col-span-2 @2xl:col-span-1" : ""}`}>
-          <div className="text-sm text-white/60">{x.label}</div>
-          <div className="mt-1 text-3xl font-light">{x.value}</div>
-          <div className="mt-1 text-sm text-white/50">{x.note}</div>
+        <div key={x.label} data-slip className={`paper construction p-4 ${room} ${["[--sheet:var(--color-cut-yellow)]", "edge-2 [--sheet:var(--color-cut-blue)]", "edge-3 [--sheet:var(--color-cut-orange)]", "edge-4 [--sheet:var(--color-cut-green)]"][i]} ${items.length === 3 && i === 2 ? "col-span-2 @2xl:col-span-1" : ""}`}>
+          <div className="text-sm font-semibold">{x.label}</div>
+          <div className="mt-1 whitespace-nowrap font-cut leading-none" style={{ fontSize: `min(3rem, var(--room) * ${(2.1 / longest).toFixed(3)})` }}>{x.value}</div>
+          <div className="mt-1.5 text-sm">{x.note}</div>
         </div>
       ))}
     </div>
@@ -87,24 +94,27 @@ function Tiles({ items }: { items: Tile[] }) {
 function ShowAll({ total, open, onToggle }: { total: number; open: boolean; onToggle: () => void }) {
   if (total <= SHORT) return null;
   return (
-    <button onClick={onToggle} aria-expanded={open} className="mt-3 rounded-lg px-2 py-1.5 text-sm text-white/60 hover:bg-white/10 hover:text-white">
+    <button onClick={onToggle} aria-expanded={open} className="mt-3 rounded-lg px-2 py-1.5 text-sm text-ink/80 hover:bg-ink/10 hover:text-ink">
       {open ? "Show fewer" : `Show all ${total}`}
     </button>
   );
 }
+
+/** Two columns of bars, read across; one on a phone. */
+const BARS = "grid gap-x-8 gap-y-4 @lg:grid-cols-2";
 
 /** A name, a bar and one number; anything else goes underneath in words. */
 function BarRow({ name, value, note, share, tone }: { name: string; value: string; note: string; share: number; tone: string }) {
   return (
     <li>
       <div className="flex items-baseline justify-between gap-3">
-        <span className="text-sm text-white/90">{name}</span>
-        <span className="text-sm font-medium tabular-nums">{value}</span>
+        <span className="text-sm text-ink">{name}</span>
+        <span className="font-pencil text-xl leading-none">{value}</span>
       </div>
-      <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-white/10">
-        <div className={`h-full rounded-full ${tone}`} style={{ width: `${share}%` }} />
+      <div className="ruled mt-1 h-4 border-b border-ink/60">
+        <div data-strip className={`stock-rough h-full shadow-[0.06rem_0.1rem_0.1rem_rgb(43_30_10/0.35)] ${tone}`} style={{ width: `${share}%` }} />
       </div>
-      <div className="mt-1 text-xs text-white/50">{note}</div>
+      <div className="mt-1 text-xs text-ink/75">{note}</div>
     </li>
   );
 }
@@ -116,9 +126,9 @@ function Accuracy({ byCat }: { byCat: Record<string, { c: number; t: number }> }
   return (
     <Panel title="Accuracy by area" hint="Weakest first">
       {rows.length === 0 ? (
-        <p className="text-sm text-white/50">Nothing answered yet.</p>
+        <p className="text-sm text-ink/75">Nothing answered yet.</p>
       ) : (
-        <ul className="space-y-4">
+        <ul className={BARS}>
           {rows.map(([k, v]) => {
             const p = pct(v.c, v.t);
             return (
@@ -128,7 +138,7 @@ function Accuracy({ byCat }: { byCat: Record<string, { c: number; t: number }> }
                 value={`${p}%`}
                 note={`${v.c.toLocaleString()} of ${v.t.toLocaleString()} right`}
                 share={p}
-                tone={p >= 90 ? "bg-emerald-400" : p >= 70 ? "bg-amber-300" : "bg-rose-400"}
+                tone={p >= 90 ? "bg-cut-green" : p >= 70 ? "bg-cut-yellow" : "bg-cut-red"}
               />
             );
           })}
@@ -154,11 +164,11 @@ function MistakeTypes({ mistakes }: { mistakes: MistakeRecord[] }) {
   return (
     <Panel title="Kinds of mistake" hint="Most common first">
       {rows.length === 0 ? (
-        <p className="text-sm text-white/50">No mistakes yet.</p>
+        <p className="text-sm text-ink/75">No mistakes yet.</p>
       ) : (
-        <ul className="space-y-4">
+        <ul className={BARS}>
           {rows.slice(0, open ? undefined : SHORT).map(([k, r]) => (
-            <BarRow key={k} name={k} value={String(r.n)} note={r.ev > 0 ? `cost ${fmtUnits(r.ev)}` : "no EV cost"} share={(r.n / rows[0][1].n) * 100} tone="bg-white/50" />
+            <BarRow key={k} name={k} value={String(r.n)} note={r.ev > 0 ? `cost ${fmtUnits(r.ev)}` : "no EV cost"} share={(r.n / rows[0][1].n) * 100} tone="bg-cut-blue" />
           ))}
         </ul>
       )}
@@ -170,11 +180,11 @@ function MistakeTypes({ mistakes }: { mistakes: MistakeRecord[] }) {
 /** What you answered, then what was right. */
 function Answers({ given, correct }: { given: string; correct: string }) {
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-white/70">
-      <X size="0.875rem" strokeWidth={3} className="text-rose-300" aria-label="You answered" />
+    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-ink/90">
+      <X size="0.875rem" strokeWidth={3} className="text-neg" aria-label="You answered" />
       <span>{given}</span>
-      <ArrowRight size="0.875rem" className="text-white/35" aria-hidden />
-      <Check size="0.875rem" strokeWidth={3} className="text-emerald-300" aria-label="Correct answer" />
+      <ArrowRight size="0.875rem" className="text-ink/70" aria-hidden />
+      <Check size="0.875rem" strokeWidth={3} className="text-pos" aria-label="Correct answer" />
       <span>{correct}</span>
     </div>
   );
@@ -209,7 +219,7 @@ function Spots({ spots, unit }: { spots: Spot[]; unit: number }) {
   if (!rows.length) return null;
   return (
     <Panel title="What to practise" hint="The hands costing you the most">
-      <ul className="divide-y divide-white/10">
+      <ul className="divide-y divide-dashed divide-ink/35">
         {rows.slice(0, open ? undefined : SHORT).map((r) => (
           <li key={`${r.situation}|${r.given}|${r.correct}`} className="flex items-center justify-between gap-4 py-3 first:pt-0">
             <div className="min-w-0">
@@ -217,8 +227,8 @@ function Spots({ spots, unit }: { spots: Spot[]; unit: number }) {
               <Answers given={r.given} correct={r.correct} />
             </div>
             <div className="shrink-0 text-right">
-              <div className="text-base tabular-nums">{fmtUnits(r.ev)}</div>
-              <div className="mt-1 text-sm text-white/50">
+              <div className="font-pencil text-2xl leading-none">{fmtUnits(r.ev)}</div>
+              <div className="mt-1 text-sm text-ink/75">
                 {times(r.n)}, {fmtDollars(r.ev * unit)}
               </div>
             </div>
@@ -232,8 +242,8 @@ function Spots({ spots, unit }: { spots: Spot[]; unit: number }) {
 
 function EvNote({ unit }: { unit: number }) {
   return (
-    <p className="text-sm leading-relaxed text-white/50">
-      <span className="text-white/80">EV lost</span> is what your mistakes cost on average, compared with playing perfectly. It&apos;s in betting units (u): at ${unit} a
+    <p data-slip className="paper edge-4 px-4 py-2 text-sm leading-relaxed">
+      <span className="font-semibold">EV lost</span> is what your mistakes cost on average, compared with playing perfectly. It&apos;s in betting units (u): at ${unit} a
       unit, 0.1u is {fmtDollars(unit * 0.1)}.
     </p>
   );
@@ -261,11 +271,13 @@ function Review({ rec, onBack, onDelete }: { rec: SessionRecord; onBack: () => v
     <div className="space-y-4">
       <div className="mb-6 flex items-start justify-between gap-4">
         <div>
-          <BackButton onClick={onBack}>All sessions</BackButton>
-          <h2 className="text-2xl font-light">{fmtDate(rec.date)}</h2>
-          <div className="mt-1 text-sm text-white/60">{areas(rec)}</div>
+          <div data-loose className="w-fit"><BackButton onClick={onBack}>All sessions</BackButton></div>
+          <h2 data-loose data-title className="paper edge-3 inline-block px-4 py-1 font-cut text-3xl leading-tight">{fmtDate(rec.date)}</h2>
+          <div data-loose className="paper mt-2 w-fit px-3 py-0.5 text-sm">{areas(rec)}</div>
         </div>
-        <DeleteButton onDelete={onDelete} />
+        <div data-loose className="paper">
+          <DeleteButton onDelete={onDelete} />
+        </div>
       </div>
 
       <Tiles
@@ -278,7 +290,7 @@ function Review({ rec, onBack, onDelete }: { rec: SessionRecord; onBack: () => v
       {decisions > 0 && <EvNote unit={unit} />}
 
       {!rec.mistakes ? (
-        <p className="text-sm text-white/60">This session was recorded before detailed reviews were added, so only the totals are available.</p>
+        <p className="paper px-5 py-4 text-sm">This session was recorded before detailed reviews were added, so only the totals are available.</p>
       ) : (
         <>
           <Panel
@@ -297,23 +309,23 @@ function Review({ rec, onBack, onDelete }: { rec: SessionRecord; onBack: () => v
             }
           >
             {mistakes.length === 0 ? (
-              <p className="flex items-center gap-2 text-sm text-white/80">
-                <Check size="1rem" strokeWidth={3} className="text-emerald-300" /> A clean session, no mistakes.
+              <p className="flex items-center gap-2 text-sm text-ink/90">
+                <Check size="1rem" strokeWidth={3} className="text-pos" /> A clean session, no mistakes.
               </p>
             ) : (
-              <ul className="divide-y divide-white/10">
+              <ul className="divide-y divide-dashed divide-ink/35">
                 {mistakes.slice(0, open ? undefined : SHORT * 2).map((m) => (
                   <li key={m.i} className="flex items-start justify-between gap-4 py-3 first:pt-0" title={m.explain}>
                     <div className="min-w-0">
                       <div className="text-base">
                         {m.situation}
-                        {m.tc !== undefined && !m.situation.includes("TC") && <span className="ml-2 text-sm text-white/50">at TC {fmtSigned(m.tc)}</span>}
+                        {m.tc !== undefined && !m.situation.includes("TC") && <span className="ml-2 text-sm text-ink/75">at TC {fmtSigned(m.tc)}</span>}
                       </div>
                       <Answers given={m.given} correct={m.correct} />
                     </div>
                     <div className="shrink-0 text-right">
-                      {m.evLoss !== undefined && m.evLoss > 0 && <div className="text-base tabular-nums">{fmtUnits(m.evLoss)}</div>}
-                      <div className="mt-1 text-sm text-white/50">{m.note ?? errorType(m)}</div>
+                      {m.evLoss !== undefined && m.evLoss > 0 && <div className="font-pencil text-2xl leading-none">{fmtUnits(m.evLoss)}</div>}
+                      <div className="mt-1 text-sm text-ink/75">{m.note ?? errorType(m)}</div>
                     </div>
                   </li>
                 ))}
@@ -321,10 +333,8 @@ function Review({ rec, onBack, onDelete }: { rec: SessionRecord; onBack: () => v
             )}
             {mistakes.length > SHORT * 2 && <ShowAll total={mistakes.length} open={open} onToggle={() => setOpen(!open)} />}
           </Panel>
-          <div className="grid items-start gap-4 @2xl:grid-cols-2">
-            {rec.byCat && <Accuracy byCat={rec.byCat} />}
-            {mistakes.length > 0 && <MistakeTypes mistakes={rec.mistakes} />}
-          </div>
+          {rec.byCat && <Accuracy byCat={rec.byCat} />}
+          {mistakes.length > 0 && <MistakeTypes mistakes={rec.mistakes} />}
         </>
       )}
     </div>
@@ -335,19 +345,19 @@ function Sessions({ history, onSelect, onDelete }: { history: SessionRecord[]; o
   const [open, setOpen] = useState(false);
   return (
     <Panel title="Sessions" hint="Open one to go through its mistakes">
-      <ul className="divide-y divide-white/10">
+      <ul className="divide-y divide-dashed divide-ink/35">
         {history.slice(0, open ? undefined : SHORT).map((h) => (
-          <li key={h.date} className="flex items-center gap-1">
-            <button onClick={() => onSelect(h.date)} className="group -ml-2 flex min-w-0 flex-1 items-center gap-4 rounded-lg px-2 py-3 text-left hover:bg-white/5">
+          <li key={h.date} data-session={h.date} className="flex items-center gap-1">
+            <button onClick={() => onSelect(h.date)} className="group -ml-2 flex min-w-0 flex-1 items-center gap-4 rounded-lg px-2 py-3 text-left hover:bg-ink/5">
               <span className="min-w-0 flex-1">
                 <span className="block text-base">{fmtDate(h.date)}</span>
-                <span className="mt-0.5 block truncate text-sm text-white/50">{areas(h)}</span>
+                <span className="mt-0.5 block truncate text-sm text-ink/75">{areas(h)}</span>
               </span>
               <span className="shrink-0 text-right">
-                <span className="block text-base tabular-nums">{pct(h.correct, h.total)}% right</span>
-                <span className="mt-0.5 block text-sm tabular-nums text-white/50">{result(h)}</span>
+                <span className="block font-pencil text-2xl leading-none">{pct(h.correct, h.total)}% right</span>
+                <span className="mt-0.5 block text-sm tabular-nums text-ink/75">{result(h)}</span>
               </span>
-              <ChevronRight size="1rem" className="shrink-0 text-white/35 group-hover:text-white/80" />
+              <ChevronRight size="1rem" className="shrink-0 text-ink/70 group-hover:text-ink/90" />
             </button>
             <DeleteButton compact onDelete={() => onDelete(h.date)} />
           </li>
@@ -404,26 +414,47 @@ export function StatsView({
 
   const spots = useMemo(() => groupSpots(agg.mistakes), [agg.mistakes]);
 
+  const page = useRef<HTMLDivElement>(null);
+  const moved = useRef(false);
+  useLayoutEffect(() => {
+    const by = moved.current;
+    moved.current = false;
+    return page.current ? growStrips(page.current, by) : undefined;
+  }, [selected, range]);
+
+  /** Where the list was scrolled to, to come back to. */
+  const place = useRef(0);
+  const go = (date: number, into: boolean, also?: () => void) => {
+    const main = document.documentElement;
+    if (into) place.current = main.scrollTop;
+    pullReport(page.current!, date, into, () => {
+      moved.current = pace() > 0;
+      flushSync(() => {
+        also?.();
+        setSelected(into ? date : undefined);
+      });
+      main.scrollTop = into ? 0 : place.current;
+    });
+  };
+
   return (
-    <div className="mx-auto w-full max-w-4xl flex-1 px-4 py-6 sm:px-6">
-      <div className="@container">
+    <div ref={page} className="relative mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:px-6">
+      <div data-report className="@container">
         {rec ? (
           <Review
             rec={rec}
-            onBack={() => setSelected(undefined)}
-            onDelete={() => {
-              onDelete(rec.date);
-              setSelected(undefined);
-            }}
+            onBack={() => go(rec.date, false)}
+            onDelete={() => go(rec.date, false, () => onDelete(rec.date))}
           />
         ) : (
           <div className="space-y-4">
             <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-              <div>
+              <div data-loose>
                 <BackButton onClick={onBack}>Home</BackButton>
-                <h2 className="text-3xl font-light">Stats</h2>
+                <h2><CutWord text="Report card" className="text-6xl font-black leading-none" /></h2>
               </div>
               {history.length > 0 && (
+                <div data-loose className="paper edge-4 px-4 py-1.5">
                 <Segmented
                   value={range}
                   onChange={(v) => {
@@ -436,11 +467,12 @@ export function StatsView({
                     { value: "30d", label: "30 days" },
                   ]}
                 />
+                </div>
               )}
             </div>
 
             {scope.length === 0 ? (
-              <p className="text-base text-white/60">{history.length ? "No sessions in the last 30 days." : "No sessions yet. Finish a session and it will show up here."}</p>
+              <p className="paper w-fit px-5 py-4 text-base">{history.length ? "No sessions in the last 30 days." : "No sessions yet. Finish a session and it will show up here."}</p>
             ) : (
               <>
                 <Tiles
@@ -451,14 +483,12 @@ export function StatsView({
                 />
                 {agg.decisions > 0 && <EvNote unit={agg.unit} />}
                 <Spots spots={spots} unit={agg.unit} />
-                <div className="grid items-start gap-4 @2xl:grid-cols-2">
-                  <Accuracy byCat={agg.byCat} />
-                  <MistakeTypes mistakes={agg.mistakes} />
-                </div>
+                <Accuracy byCat={agg.byCat} />
+                <MistakeTypes mistakes={agg.mistakes} />
               </>
             )}
 
-            {history.length > 0 && <Sessions history={history} onSelect={setSelected} onDelete={onDelete} />}
+            {history.length > 0 && <Sessions history={history} onSelect={(date) => go(date, true)} onDelete={onDelete} />}
           </div>
         )}
       </div>

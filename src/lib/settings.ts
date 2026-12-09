@@ -139,6 +139,8 @@ export interface Settings {
   // Sound & animation
   sound: boolean;
   volume: number; // 0–100
+  /** the small noises of things moving on the table */
+  ambience: boolean;
   animations: "off" | "fast" | "normal";
 
   // Table & cards
@@ -218,6 +220,7 @@ export const DEFAULT_SETTINGS: Settings = {
 
   sound: true,
   volume: 60,
+  ambience: true,
   animations: "normal",
 
   felt: "green",
