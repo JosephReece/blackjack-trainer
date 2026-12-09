@@ -24,6 +24,9 @@ function chipStyle(value: number, unit: number) {
 const money = (n: number) => (n >= 1000 ? `$${n / 1000}k` : `$${n}`);
 
 /** One casino chip: coloured disc, striped edge, value in the middle. */
+/** px at normal scale, as rem so chips follow the interface scale */
+const rem = (px: number) => `${px / 16}rem`;
+
 export function Chip({ value, unit, size = 56, className = "" }: { value: number; unit: number; size?: number; className?: string }) {
   const c = chipStyle(value, unit);
   const label = money(value);
@@ -31,20 +34,20 @@ export function Chip({ value, unit, size = 56, className = "" }: { value: number
     <div
       className={`relative shrink-0 rounded-full shadow-md shadow-black/40 ${className}`}
       style={{
-        width: size,
-        height: size,
+        width: rem(size),
+        height: rem(size),
         background: `repeating-conic-gradient(${c.edge} 0deg 14deg, ${c.bg} 14deg 45deg)`,
       }}
     >
       <div
         className="absolute flex items-center justify-center rounded-full font-bold tabular-nums"
         style={{
-          inset: size * 0.13,
+          inset: rem(size * 0.13),
           background: c.bg,
           color: c.ink,
           border: `${Math.max(1, size * 0.03)}px solid ${c.edge}`,
           // longer values ("$100", "$500") get a smaller face so they stay inside the inlay
-          fontSize: size * (label.length >= 4 ? 0.19 : 0.24),
+          fontSize: rem(size * (label.length >= 4 ? 0.19 : 0.24)),
           letterSpacing: label.length >= 4 ? "-0.03em" : undefined,
           boxShadow: "inset 0 2px 4px rgba(0,0,0,0.25)",
         }}
@@ -74,9 +77,9 @@ export function ChipStack({ chips, unit, size = 60, animateLast = false }: { chi
   const step = Math.max(3, size * 0.09);
   const shown = ordered.slice(0, 14);
   return (
-    <div className="relative" style={{ width: size, height: size + step * Math.max(0, shown.length - 1) }}>
+    <div className="relative" style={{ width: rem(size), height: rem(size + step * Math.max(0, shown.length - 1)) }}>
       {shown.map((v, i) => (
-        <div key={`${i}-${v}`} className="absolute left-0" style={{ bottom: i * step }}>
+        <div key={`${i}-${v}`} className="absolute left-0" style={{ bottom: rem(i * step) }}>
           <Chip value={v} unit={unit} size={size} className={animateLast && i === shown.length - 1 ? "anim-chip" : ""} />
         </div>
       ))}
@@ -122,13 +125,13 @@ export function BetView({
   const total = placed.reduce((a, b) => a + b, 0);
   const tooMuch = bank !== undefined && total > bank;
   const values = chipValues(unit);
-  const kbd = (k: string) => (keyHints ? <kbd className="ml-1.5 rounded bg-black/25 px-1 font-sans text-[10px] opacity-70">{k}</kbd> : null);
-  const btn = "flex items-center rounded-lg border border-white/15 bg-black/20 px-3 py-1.5 text-xs text-white/80 transition-colors hover:border-white/30 hover:bg-black/30 disabled:opacity-30";
+  const kbd = (k: string) => (keyHints ? <kbd className="ml-1.5 pointer-coarse:hidden rounded bg-black/25 px-1 font-sans text-[0.625rem] opacity-70">{k}</kbd> : null);
+  const btn = "flex items-center rounded-lg border border-white/15 bg-black/20 px-3 py-1.5 pointer-coarse:py-2.5 text-xs text-white/80 transition-colors hover:border-white/30 hover:bg-black/30 disabled:opacity-30";
 
   return (
-    <div className={`flex flex-col items-center gap-5 ${disabled ? "pointer-events-none" : ""}`}>
-      <div className="flex flex-col items-center gap-2">
-        <div className="text-xs uppercase tracking-[0.2em] text-white/45">Place your bet</div>
+    <div className={`flex flex-col items-center gap-4 squat:grid squat:grid-cols-[auto_1fr] squat:gap-x-6 squat:gap-y-3 ${disabled ? "pointer-events-none" : ""}`}>
+      <div className="flex flex-col items-center gap-2 squat:col-start-2">
+        <div className="low:hidden text-xs uppercase tracking-[0.2em] text-white/45">Place your bet</div>
         {q.hidden ? (
           <div className="text-sm text-white/60">Use your running count</div>
         ) : (
@@ -139,16 +142,16 @@ export function BetView({
       </div>
 
       {/* Betting circle */}
-      <div className="flex flex-col items-center gap-2">
-        <div className="flex h-44 w-44 items-end justify-center rounded-full border-2 border-dashed border-white/30 bg-black/10 pb-9 shadow-inner">
+      <div className="flex flex-col items-center gap-2 squat:col-start-1 squat:row-span-3 squat:row-start-1">
+        <div className="flex size-[clamp(5rem,100cqh-26rem,10rem)] items-end justify-center rounded-full border-2 border-dashed border-white/30 bg-black/10 pb-5 shadow-inner">
           {placed.length > 0 ? (
             <ChipStack chips={placed} unit={unit} size={64} animateLast />
           ) : (
-            <span className="mb-6 text-xs text-white/35">Tap chips to bet</span>
+            <span className="m-auto px-2 text-center text-xs text-white/35">Tap chips to bet</span>
           )}
         </div>
         {bank !== undefined && (
-          <div className="text-[11px] tabular-nums text-white/45">
+          <div className="text-center text-[0.6875rem] tabular-nums text-white/45">
             Bankroll ${bank.toLocaleString()}
             {reserve && unit * 2 <= bank && <span>, keep a double behind: bet up to ${Math.floor(bank / unit / 2) * unit}</span>}
           </div>
@@ -164,18 +167,18 @@ export function BetView({
       </div>
 
       {/* Chip tray */}
-      <div className={`flex items-end gap-3 ${disabled ? "opacity-40" : ""}`}>
+      <div className={`flex items-end justify-center gap-3 ${disabled ? "opacity-40" : ""}`}>
         {values.map((v, i) => (
           <button key={v} onClick={() => onAdd(v)} className="group flex flex-col items-center gap-1" title={`Add a ${money(v)} chip (${i + 1})`}>
             <Chip value={v} unit={unit} size={56} className="transition-transform group-hover:-translate-y-1 group-active:translate-y-0" />
-            {keyHints && <kbd className="rounded bg-black/25 px-1.5 font-sans text-[10px] text-white/60">{i + 1}</kbd>}
+            {keyHints && <kbd className="pointer-coarse:hidden rounded bg-black/25 px-1.5 font-sans text-[0.625rem] text-white/60">{i + 1}</kbd>}
           </button>
         ))}
       </div>
 
       <div className={`flex flex-wrap items-center justify-center gap-2 ${disabled ? "opacity-40" : ""}`}>
         <button className={btn} onClick={onUndo} disabled={placed.length === 0} title="Remove the last chip (Backspace)">
-          <Undo2 size={13} className="mr-1" /> Undo{kbd("⌫")}
+          <Undo2 size="0.8125rem" className="mr-1" /> Undo{kbd("⌫")}
         </button>
         <button className={btn} onClick={onClear} disabled={placed.length === 0}>
           Clear{kbd("X")}
@@ -192,7 +195,7 @@ export function BetView({
         <button
           onClick={onDeal}
           disabled={total === 0 || tooMuch}
-          className="flex items-center rounded-lg bg-emerald-500 px-5 py-1.5 text-sm font-semibold text-white shadow-lg shadow-emerald-900/40 transition-colors hover:bg-emerald-400 disabled:opacity-30"
+          className="flex items-center rounded-lg bg-emerald-500 px-5 py-1.5 pointer-coarse:py-2.5 text-sm font-semibold text-white shadow-lg shadow-emerald-900/40 transition-colors hover:bg-emerald-400 disabled:opacity-30"
         >
           Deal{kbd("↵")}
         </button>

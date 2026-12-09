@@ -41,6 +41,138 @@ input {
   }
 }
 
+/* ---- Interface scale ------------------------------------------------------
+   Every size in the app is in rem, so the root font size scales all of it.
+   It's capped by width so a large scale can't push a small window off screen. */
+html {
+  font-size: min(calc(var(--ui-scale, 1) * 100%), 5vw);
+}
+
+/* ---- Table layout ---------------------------------------------------------
+   The stage is everything under the HUD during a session. Cards are as big as
+   it allows: the space left once the buttons and text have their share. */
+@property --card-w {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 7rem;
+}
+@property --card-small {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 3.5rem;
+}
+@property --slot {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 20rem;
+}
+
+/* Landscape phones and very short windows: controls go beside the cards. */
+@custom-variant short {
+  @container stage (max-height: 30rem) and (min-width: 32rem) {
+    @slot;
+  }
+}
+/* Wide but not tall: the betting step goes side by side. */
+@custom-variant squat {
+  @container stage (max-height: 36rem) and (min-width: 32rem) {
+    @slot;
+  }
+}
+/* Not enough height for the betting circle: the bet shows as text instead. */
+@custom-variant low {
+  @container stage (max-height: 36rem) {
+    @slot;
+  }
+}
+/* Room for the discard tray beside the cards. */
+@custom-variant roomy {
+  @container stage (min-width: 62rem) and (min-height: 30rem) {
+    @slot;
+  }
+}
+
+.stage {
+  container: stage / size;
+}
+
+/* Set per hand: --hands, --cols / --rows (the grid they fall into when narrow),
+   --extra (rows of small cards) and --bet (1 when the betting circle shows). */
+.table-cards {
+  --c: var(--cols);
+  --r: var(--rows);
+  --side: 0rem;
+  --chrome: calc(17.5rem + var(--bet) * 6.75rem + var(--extra) * 0.75rem);
+  --slot: calc((100cqw - var(--side)) / var(--c) - 1rem);
+  --card-w: clamp(
+    2.5rem,
+    min((100cqh - var(--chrome) - var(--r) * 1.75rem) / (1.4 + 1.4 * var(--r) + 0.7 * var(--extra)), var(--slot) / 2.1),
+    11rem
+  );
+  --card-small: calc(var(--card-w) * 0.5);
+}
+@container stage (min-width: 40rem) {
+  .table-cards {
+    --c: var(--hands);
+    --r: 1;
+  }
+}
+@container stage (min-width: 62rem) and (min-height: 30rem) {
+  .table-cards[data-tray] {
+    --c: var(--cols);
+    --r: var(--rows);
+    --side: 36rem;
+  }
+}
+@container stage (max-height: 36rem) {
+  .table-cards {
+    --chrome: calc(17.5rem + var(--bet) * 1.75rem + var(--extra) * 0.75rem);
+  }
+}
+@container stage (max-height: 30rem) and (min-width: 32rem) {
+  .table-cards {
+    --chrome: calc(6.5rem + var(--bet) * 1.75rem + var(--extra) * 0.75rem);
+    --side: 15rem;
+  }
+}
+
+/* A row of cards never wraps: long hands fan out, overlapping only as much as they need to. */
+.card-row {
+  display: flex;
+  justify-content: center;
+}
+.card-row > * + * {
+  margin-left: max(-0.75 * var(--card-w), min(0.375rem, (var(--slot) - var(--n) * var(--card-w)) / (var(--n) - 1)));
+}
+.card-row-small > * + * {
+  margin-left: max(-0.75 * var(--card-small), min(0.25rem, (100cqw - var(--side) - var(--n) * var(--card-small)) / (var(--n) - 1)));
+}
+
+/* Card flash: --n cards side by side and nothing else on the table. */
+.flash-cards {
+  --card-w: min((100cqw - 2rem) / var(--n), (100cqh - 11rem) / 1.4, 13rem);
+}
+@container stage (max-height: 30rem) and (min-width: 32rem) {
+  .flash-cards {
+    --card-w: min((100cqw - 16rem) / var(--n), (100cqh - 4rem) / 1.4);
+  }
+}
+
+/* EV duel: two spots of two cards, always side by side. */
+.duel-cards {
+  --card-w: clamp(2.5rem, min((100cqw - 6rem) / 4.2, (100cqh - 19rem) / 2.8), 8rem);
+}
+@container stage (max-height: 30rem) and (min-width: 32rem) {
+  .duel-cards {
+    --card-w: clamp(2.25rem, min((100cqw - 26rem) / 4.2, (100cqh - 11.5rem) / 2.8), 8rem);
+  }
+}
+
+/* Keep clear of notches and rounded corners. */
+.safe-area {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
 input[type="number"]::-webkit-inner-spin-button,
 input[type="number"]::-webkit-outer-spin-button {
   -webkit-appearance: none;

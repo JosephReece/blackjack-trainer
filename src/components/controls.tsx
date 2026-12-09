@@ -6,7 +6,7 @@ import { ReactNode } from "react";
 export function Section({ title, children, note }: { title: string; children: ReactNode; note?: string }) {
   return (
     <section className="border-b border-white/5 py-5 first:pt-0">
-      <h3 className="mb-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-white/40">{title}</h3>
+      <h3 className="mb-3 text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-white/40">{title}</h3>
       <div className="space-y-3">{children}</div>
       {note && <p className="mt-3 text-xs leading-relaxed text-white/35">{note}</p>}
     </section>
@@ -15,12 +15,12 @@ export function Section({ title, children, note }: { title: string; children: Re
 
 export function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-4">
-      <div className="min-w-0">
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <div className="min-w-0 flex-1 basis-32">
         <div className="text-sm text-white/85">{label}</div>
         {hint && <div className="text-xs text-white/35">{hint}</div>}
       </div>
-      <div className="shrink-0">{children}</div>
+      <div className="max-w-full">{children}</div>
     </div>
   );
 }
@@ -52,7 +52,7 @@ export function Segmented<T extends string | number>({
   onChange: (v: T) => void;
 }) {
   return (
-    <div className="flex rounded-lg bg-white/5 p-0.5">
+    <div className="flex max-w-full flex-wrap rounded-lg bg-white/5 p-0.5">
       {options.map((o) => (
         <button
           key={String(o.value)}
@@ -94,7 +94,7 @@ export function Stepper({
         className="flex h-6 w-6 items-center justify-center rounded-md text-white/60 hover:bg-white/10 hover:text-white"
         onClick={() => onChange(clamp(value - step))}
       >
-        <Minus size={13} />
+        <Minus size="0.8125rem" />
       </button>
       <span className="min-w-12 text-center text-xs tabular-nums text-white/90">{format ? format(value) : value}</span>
       <button
@@ -103,7 +103,7 @@ export function Stepper({
         className="flex h-6 w-6 items-center justify-center rounded-md text-white/60 hover:bg-white/10 hover:text-white"
         onClick={() => onChange(clamp(value + step))}
       >
-        <Plus size={13} />
+        <Plus size="0.8125rem" />
       </button>
     </div>
   );

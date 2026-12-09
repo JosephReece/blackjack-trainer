@@ -10,6 +10,8 @@ import { Chip, Row, Section, Segmented, Stepper, Toggle } from "./controls";
 
 const TC_LABELS = ["≤1", "2", "3", "4", "5", "6+"];
 
+const UI_SCALES = [0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.25, 1.3, 1.4, 1.5, 1.6, 1.75, 2];
+
 export function SettingsPanel({
   settings: s,
   onChange,
@@ -17,8 +19,13 @@ export function SettingsPanel({
   onResetSession,
   onClearHistory,
   inSession,
+  uiScale,
+  onUiScale,
 }: {
   settings: Settings;
+  /** the scale showing now, which may still be waiting to be confirmed */
+  uiScale: number;
+  onUiScale: (v: number) => void;
   onChange: (s: Settings) => void;
   onClose: () => void;
   onResetSession: () => void;
@@ -33,17 +40,17 @@ export function SettingsPanel({
     <div className="fixed inset-0 z-50 flex justify-end" onMouseDown={onClose}>
       <div className="absolute inset-0 bg-black/50 backdrop-blur-[2px]" />
       <aside
-        className="relative flex h-full w-full max-w-md flex-col border-l border-white/10 bg-zinc-950 text-white shadow-2xl"
+        className="relative safe-area flex h-full w-full max-w-md flex-col border-l border-white/10 bg-zinc-950 text-white shadow-2xl"
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <header className="flex items-center justify-between border-b border-white/10 px-6 py-4">
+        <header className="flex items-center justify-between border-b border-white/10 px-4 py-4 sm:px-6">
           <h2 className="text-sm font-medium">Settings</h2>
           <button onClick={onClose} className="rounded-md px-2 py-1 text-sm text-white/50 hover:bg-white/10 hover:text-white">
             Done <span className="ml-1 text-white/30">Esc</span>
           </button>
         </header>
 
-        <div className="flex-1 overflow-y-auto px-6 py-5">
+        <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
           <Section title="Session type">
             <Row label="Type">
               <Segmented
@@ -292,7 +299,7 @@ export function SettingsPanel({
             <div className="grid grid-cols-6 gap-1.5">
               {s.ramp.map((u, i) => (
                 <label key={i} className="flex flex-col items-center gap-1 rounded-lg bg-white/5 py-2">
-                  <span className="text-[10px] text-white/40">TC {TC_LABELS[i]}</span>
+                  <span className="text-[0.625rem] text-white/40">TC {TC_LABELS[i]}</span>
                   <input
                     type="number"
                     min={1}
@@ -303,7 +310,7 @@ export function SettingsPanel({
                       r[i] = Math.max(1, Math.min(100, Number(e.target.value) || 1));
                       set("ramp", r);
                     }}
-                    className="w-10 bg-transparent text-center text-sm tabular-nums outline-none"
+                    className="w-full bg-transparent text-center text-sm tabular-nums outline-none"
                   />
                 </label>
               ))}
@@ -387,6 +394,20 @@ export function SettingsPanel({
           </Section>
 
           <Section title="Feedback & display">
+            <Row label="UI scale" hint="Text, buttons and cards">
+              <select
+                aria-label="UI scale"
+                value={uiScale}
+                onChange={(e) => onUiScale(Number(e.target.value))}
+                className="rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs text-white"
+              >
+                {UI_SCALES.map((n) => (
+                  <option key={n} value={n}>
+                    {Math.round(n * 100)}%
+                  </option>
+                ))}
+              </select>
+            </Row>
             <Row label="Auto-advance delay">
               <Stepper value={s.autoAdvanceMs} min={0} max={3000} step={100} onChange={(v) => set("autoAdvanceMs", v)} format={(v) => `${(v / 1000).toFixed(1)}s`} />
             </Row>
@@ -464,7 +485,7 @@ export function SettingsPanel({
           </Section>
 
           <Section title="Table & cards">
-            <div className="flex items-center justify-center gap-3 rounded-xl bg-felt py-5 shadow-inner" style={feltVars(s.felt)}>
+            <div className="flex items-center justify-center gap-1.5 rounded-xl bg-felt sm:gap-3 py-5 shadow-inner" style={feltVars(s.felt)}>
               <PlayingCard size="sm" />
               <PlayingCard size="sm" card={{ rank: "A", suit: "s" }} />
               <PlayingCard size="sm" card={{ rank: "K", suit: "h" }} />
@@ -514,7 +535,7 @@ export function SettingsPanel({
                     key={v}
                     type="button"
                     onClick={() => set("cardFace", v)}
-                    className={`flex flex-col items-center gap-1.5 rounded-lg border px-1 pb-1.5 pt-2 text-[11px] transition-colors ${
+                    className={`flex flex-col items-center gap-1.5 rounded-lg border px-1 pb-1.5 pt-2 text-[0.6875rem] transition-colors ${
                       s.cardFace === v ? "border-white bg-white/15 text-white" : "border-white/10 text-white/55 hover:border-white/30 hover:text-white"
                     }`}
                   >
@@ -528,17 +549,6 @@ export function SettingsPanel({
             </div>
             <Row label="Four-colour deck" hint="Blue diamonds, green clubs">
               <Toggle value={s.fourColor} onChange={(v) => set("fourColor", v)} />
-            </Row>
-            <Row label="Card size">
-              <Segmented
-                value={s.cardSize}
-                onChange={(v) => set("cardSize", v)}
-                options={[
-                  { value: "sm", label: "S" },
-                  { value: "md", label: "M" },
-                  { value: "lg", label: "L" },
-                ]}
-              />
             </Row>
           </Section>
         </div>

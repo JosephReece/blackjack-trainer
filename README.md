@@ -26,6 +26,7 @@ Deal targeted hands (every round is a decision) or naturally from the shoe, and 
 - Counting systems: Hi-Lo, KO, Hi-Opt I and II, Omega II, Zen, Red 7, Wong Halves
 - Points or bankroll scoring (with EV lost shown as you play), session and per-decision timers
 - Session history, a stats page and per-session reviews that value each mistake in EV lost
+- Fits any window, from a phone to a large monitor: cards size themselves to the space, with a UI scale setting for everything
 - Card styles, felt colours, card animations and synthesised sound effects
 
 Settings and history are stored locally: in the app's storage on desktop, or in the browser's local storage on the web version (per browser, so they don't sync between devices).

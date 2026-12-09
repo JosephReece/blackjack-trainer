@@ -49,9 +49,10 @@ import { ACTION_ACCENT, feltVars } from "@/lib/palette";
 import { MistakeRecord, assessMistake, fmtUnits } from "@/lib/review";
 import { StatsView } from "./StatsView";
 import { ChartsPanel } from "./ChartsPanel";
-import { CardLookContext, OTHER_CARD, PlayingCard, TABLE_CARD } from "./PlayingCard";
+import { CardLookContext, PlayingCard } from "./PlayingCard";
 import { BetView, ChipStack, chipsFor } from "./Chips";
 import { SettingsPanel } from "./SettingsPanel";
+import { ScaleConfirm } from "./ScaleConfirm";
 import { Chip, Segmented } from "./controls";
 
 type Status = "home" | "running" | "paused" | "done" | "stats";
@@ -132,6 +133,8 @@ export default function Trainer() {
   const [loaded, setLoaded] = useState(false);
   const [history, setHistory] = useState<SessionRecord[]>([]);
   const [showSettings, setShowSettings] = useState(false);
+  // A UI scale being tried out. It isn't saved until it's confirmed.
+  const [trialScale, setTrialScale] = useState<number | null>(null);
   const [showCharts, setShowCharts] = useState(false);
   const [showBetPicker, setShowBetPicker] = useState(false);
 
@@ -624,17 +627,23 @@ export default function Trainer() {
     return () => window.removeEventListener("keydown", onKey);
   }, [status, phase, q, showSettings, showCharts, showBetPicker, pause, resume, start, requestStart, advance, submit, s.unit]);
 
+  // Everything is sized in rem, so the root font size scales the whole interface (see globals.css).
+  useEffect(() => {
+    document.documentElement.style.setProperty("--ui-scale", String(trialScale ?? s.uiScale));
+  }, [s.uiScale, trialScale]);
+
   const best = useMemo(() => history.reduce((m, h) => (h.mode === "bankroll" ? m : Math.max(m, h.score)), 0), [history]);
   const accuracy = stats.total ? Math.round((stats.correct / stats.total) * 100) : 0;
 
   const look = { fourColor: s.fourColor, back: s.cardBack, pattern: s.backPattern, face: s.cardFace };
 
-  if (!loaded) return <main className="min-h-screen bg-felt" />;
+  if (!loaded) return <main className="min-h-dvh bg-felt" />;
 
   return (
     <CardLookContext.Provider value={look}>
     <main
-      className="relative flex min-h-screen flex-col bg-felt text-white"
+      // Home and a session fill the window exactly; every other screen can scroll.
+      className={`safe-area relative flex flex-col bg-felt text-white ${status === "home" || status === "running" || status === "paused" ? "h-dvh overflow-hidden" : "min-h-dvh"}`}
       data-motion={s.animations === "off" ? "off" : "on"}
       style={{ ...feltVars(s.felt), "--deal-ms": `${DEAL_MS[s.animations]}ms` } as React.CSSProperties}
     >
@@ -683,18 +692,19 @@ export default function Trainer() {
             <div className="absolute left-0 top-0 h-0.5 bg-emerald-300/70 transition-[width] duration-100 ease-linear" style={{ width: `${Math.max(0, (decisionLeft / limitMs) * 100)}%` }} />
           )}
 
+          <div className="stage relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-4">
           {discards && status !== "paused" && (
             // Like the tray at the dealer's right: judge decks left from it for the true count.
-            <div className="pointer-events-none absolute left-8 top-1/2 hidden -translate-y-1/2 lg:block" title="Discard tray">
-              <DiscardTray tray={discards} decks={s.decks} reveal={false} height={360} />
+            <div className="pointer-events-none absolute left-8 top-1/2 hidden -translate-y-1/2 roomy:block" title="Discard tray">
+              <DiscardTray tray={discards} decks={s.decks} reveal={false} height="min(22.5rem, 100cqh - 6rem)" />
             </div>
           )}
-
-          <div className="flex flex-1 flex-col items-center justify-center gap-8 px-6 pb-10">
+          <div className="flex min-h-[100cqh] flex-col items-center justify-center gap-3 py-2 short:grid short:grid-cols-[minmax(0,1fr)_14rem] short:justify-items-center short:gap-x-4">
             {status === "paused" ? (
               <button onClick={resume} className="text-center">
                 <div className="text-2xl font-light text-white/80">Paused</div>
-                <div className="mt-2 text-sm text-white/40">Space to resume</div>
+                <div className="mt-2 text-sm text-white/40 pointer-coarse:hidden">Space to resume</div>
+                <div className="mt-2 hidden text-sm text-white/40 pointer-coarse:block">Tap to resume</div>
               </button>
             ) : (
               <QuestionView
@@ -710,6 +720,7 @@ export default function Trainer() {
                 input2={input2}
                 onAnswer={submit}
                 onSubmitNumbers={submitNumbers}
+                tray={discards ? <FlatTray tray={discards} decks={s.decks} /> : null}
                 outcome={phase === "feedback" ? feedback?.outcome : undefined}
                 bet={{
                   placed,
@@ -721,7 +732,7 @@ export default function Trainer() {
               />
             )}
 
-            <div className="h-16 text-center">
+            <div className="min-h-16 max-w-xl text-center">
               {feedback && status === "running" && feedback.watch && bankroll && feedback.money !== undefined && (
                 <div className={`text-sm font-medium tabular-nums ${feedback.money > 0 ? "text-emerald-300" : feedback.money < 0 ? "text-rose-300" : "text-white/50"}`}>
                   {fmtMoney(feedback.money, true)}
@@ -732,7 +743,7 @@ export default function Trainer() {
                   <div
                     className={`flex items-center justify-center gap-1.5 text-sm font-medium ${feedback.ok ? "text-emerald-300" : "text-rose-300"}`}
                   >
-                    {feedback.ok ? <Check size={16} strokeWidth={3} /> : feedback.timeout ? <Timer size={16} /> : <X size={16} strokeWidth={3} />}
+                    {feedback.ok ? <Check size="1rem" strokeWidth={3} /> : feedback.timeout ? <Timer size="1rem" /> : <X size="1rem" strokeWidth={3} />}
                     {feedback.ok ? (bankroll ? "" : `+${feedback.points}`) : feedback.timeout ? `Time's up, ${correctLabel(q)}` : correctLabel(q)}
                     {bankroll && feedback.money !== undefined && (feedback.money !== 0 || feedback.outcome) && (
                       <span className={`ml-3 tabular-nums ${feedback.money > 0 ? "text-emerald-300" : feedback.money < 0 ? "text-rose-300" : "text-white/50"}`}>
@@ -746,14 +757,15 @@ export default function Trainer() {
                   {feedback.close && <div className="mt-1 text-xs text-amber-200/80">{feedback.close}</div>}
                   {s.showExplanations && (!feedback.ok || s.autoAdvanceMs >= 800) && <div className="mt-1 text-xs text-white/50">{q.explain}</div>}
                   {!feedback.ok && s.pauseOnMistake && (
-                    <button onClick={advance} className="mt-2 text-xs text-white/40 hover:text-white/80">
-                      Next <kbd className="ml-1 rounded bg-white/10 px-1">Space</kbd>
+                    <button onClick={advance} className="mt-2 text-xs text-white/40 hover:text-white/80 pointer-coarse:rounded-lg pointer-coarse:bg-white/10 pointer-coarse:px-6 pointer-coarse:py-2.5 pointer-coarse:text-white/80">
+                      Next <kbd className="ml-1 pointer-coarse:hidden rounded bg-white/10 px-1">Space</kbd>
                     </button>
                   )}
                 </div>
               )}
               {q.notice && phase !== "feedback" && <div className="text-xs uppercase tracking-widest text-amber-300/80">{q.notice}</div>}
             </div>
+          </div>
           </div>
         </>
       )}
@@ -822,6 +834,8 @@ export default function Trainer() {
       {showSettings && (
         <SettingsPanel
           settings={s}
+          uiScale={trialScale ?? s.uiScale}
+          onUiScale={(v) => setTrialScale(v === s.uiScale ? null : v)}
           onChange={setSettings}
           onClose={() => {
             setShowSettings(false);
@@ -833,6 +847,18 @@ export default function Trainer() {
             setHistory([]);
           }}
           inSession={status === "running" || status === "paused"}
+        />
+      )}
+
+      {trialScale !== null && (
+        <ScaleConfirm
+          scale={trialScale}
+          previous={s.uiScale}
+          onKeep={() => {
+            setSettings({ ...s, uiScale: trialScale });
+            setTrialScale(null);
+          }}
+          onRevert={() => setTrialScale(null)}
         />
       )}
     </main>
@@ -855,11 +881,11 @@ function EdgeMeter({ edge }: { edge: number }) {
       className="flex items-center gap-2"
       title={`Estimated house edge with perfect basic strategy${ahead ? " (negative: the player has the edge)" : ""}. Scale ${lo}% to ${hi}%.`}
     >
-      <span className="text-[10px] uppercase tracking-[0.14em] text-white/35">Edge</span>
+      <span className="text-[0.625rem] uppercase tracking-[0.14em] text-white/35">Edge</span>
       <div className="relative h-1 w-14 rounded-full bg-gradient-to-r from-emerald-400/45 via-amber-300/45 to-rose-400/45">
         <div className="absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/80" style={{ left: `${pos * 100}%` }} />
       </div>
-      <span className="text-[11px] tabular-nums text-white/55">
+      <span className="text-[0.6875rem] tabular-nums text-white/55">
         {ahead ? "−" : ""}
         {Math.abs(edge).toFixed(2)}%
       </span>
@@ -869,7 +895,7 @@ function EdgeMeter({ edge }: { edge: number }) {
 
 function IconButton({ onClick, title, children }: { onClick: () => void; title: string; children: ReactNode }) {
   return (
-    <button onClick={onClick} title={title} className="flex h-8 w-8 items-center justify-center rounded-md text-white/40 hover:bg-white/10 hover:text-white">
+    <button onClick={onClick} title={title} className="flex h-8 w-8 items-center justify-center rounded-md pointer-coarse:h-10 pointer-coarse:w-10 text-white/40 hover:bg-white/10 hover:text-white">
       {children}
     </button>
   );
@@ -904,8 +930,10 @@ function Hud({
 }) {
   const clock = sessionLimitMs ? fmtTime(sessionLimitMs - elapsed) : fmtTime(elapsed);
   return (
-    <header className="flex items-center justify-between px-5 py-3 text-sm">
-      <div className={`flex items-baseline gap-5 tabular-nums transition-opacity ${s.zenHud ? "opacity-0 hover:opacity-100" : "opacity-70"}`}>
+    <header className="@container shrink-0 text-sm">
+      {/* One line when there's room; otherwise the score drops below the buttons. */}
+      <div className="flex flex-wrap items-center justify-between gap-y-1 px-4 py-2 @3xl:px-5 @3xl:py-3">
+      <div className={`order-2 flex w-full items-baseline justify-between gap-3 whitespace-nowrap tabular-nums @md:justify-start @md:gap-5 @3xl:order-none @3xl:w-auto transition-opacity ${s.zenHud ? "opacity-0 hover:opacity-100" : "opacity-70"}`}>
         {s.scoreMode === "bankroll" ? (
           <>
             <span className={`font-medium ${stats.bank < s.bankroll ? "text-rose-200" : "text-white"}`}>{fmtMoney(stats.bank)}</span>
@@ -918,10 +946,10 @@ function Hud({
             {(s.sessionType === "training" && (s.train.strategy || s.train.deviations)) && (
               <>
                 <span className="text-white/50" title="Expected value given up by your plays, in betting units">
-                  EV lost {fmtUnits(stats.evLost)}
+                  <span className="hidden @md:inline">EV lost</span><span className="@md:hidden">−</span> {fmtUnits(stats.evLost)}
                 </span>
                 <span className="text-white/50" title="EV given up per hand decided">
-                  {stats.decisions ? fmtUnits(stats.evLost / stats.decisions) : "0.000u"}/hand
+                  {fmtUnits(stats.decisions ? stats.evLost / stats.decisions : 0)}/hand
                 </span>
               </>
             )}
@@ -933,33 +961,34 @@ function Hud({
         <span className="text-white/50">{accuracy}%</span>
         {stats.streak > 1 && <span className="text-emerald-300/80">{stats.streak} streak</span>}
       </div>
-      <div className="flex items-center gap-3">
+      <div className="flex w-full items-center justify-between gap-3 @3xl:w-auto">
         {s.showClock && <span className="tabular-nums text-white/50">{clock}</span>}
         {s.sessionMode === "questions" && (
           <span className="tabular-nums text-white/40">
             {stats.total}/{s.sessionQuestions}
           </span>
         )}
-        <div className="flex items-center">
+        <div className="ml-auto flex items-center">
           <IconButton onClick={onPause} title={paused ? "Resume (Esc)" : "Pause (Esc)"}>
-            {paused ? <Play size={16} /> : <Pause size={16} />}
+            {paused ? <Play size="1rem" /> : <Pause size="1rem" />}
           </IconButton>
           <IconButton onClick={onCharts} title="Charts (C)">
-            <TableProperties size={16} />
+            <TableProperties size="1rem" />
           </IconButton>
           <IconButton onClick={onToggleSound} title={s.sound ? "Mute (M)" : "Unmute (M)"}>
-            {s.sound ? <Volume2 size={16} /> : <VolumeX size={16} />}
+            {s.sound ? <Volume2 size="1rem" /> : <VolumeX size="1rem" />}
           </IconButton>
           <IconButton onClick={onReset} title="Reset session">
-            <RotateCcw size={16} />
+            <RotateCcw size="1rem" />
           </IconButton>
           <IconButton onClick={onEnd} title="Finish session">
-            <Flag size={16} />
+            <Flag size="1rem" />
           </IconButton>
           <IconButton onClick={onSettings} title="Settings">
-            <SettingsIcon size={16} />
+            <SettingsIcon size="1rem" />
           </IconButton>
         </div>
+      </div>
       </div>
     </header>
   );
@@ -998,17 +1027,19 @@ function ActionButton({
   return (
     <button
       onClick={onClick}
-      className="group flex min-w-24 flex-col items-center rounded-xl border border-white/15 bg-black/20 px-4 py-2.5 text-sm font-medium text-white/90 transition-colors hover:border-white/30 hover:bg-black/30 hover:text-white"
+      className="group flex min-w-fit max-w-32 flex-1 flex-col items-center justify-center rounded-xl border border-white/15 bg-black/20 px-1 py-2.5 text-xs @md/stage:min-w-24 roomy:min-w-20 @md/stage:text-sm pointer-coarse:min-h-14 font-medium text-white/90 transition-colors hover:border-white/30 hover:bg-black/30 hover:text-white"
     >
       {accent && <span className={`mb-1.5 h-1 w-5 rounded-full opacity-80 group-hover:opacity-100 ${accent}`} />}
       <span>{label}</span>
-      {sub && <span className="text-[11px] font-normal opacity-70">{sub}</span>}
+      {sub && <span className="text-[0.6875rem] font-normal opacity-70">{sub}</span>}
       {hint && k && (
-        <kbd className="mt-1 rounded bg-black/25 px-1.5 font-sans text-[10px] font-normal opacity-70 group-hover:opacity-100">{k}</kbd>
+        <kbd className="mt-1 pointer-coarse:hidden rounded bg-black/25 px-1.5 font-sans text-[0.625rem] font-normal opacity-70 group-hover:opacity-100">{k}</kbd>
       )}
     </button>
   );
 }
+
+type Tray = NonNullable<NumberQ["tray"]>;
 
 /** One card's entrance: an animation class and when it starts. */
 type Anim = { cls: string; delay: number } | null;
@@ -1091,8 +1122,11 @@ function QuestionView({
   stagger,
   bet,
   wagerUnits,
+  tray,
 }: {
   q: Question;
+  /** the discard tray laid flat, when the count is being kept */
+  tray: ReactNode;
   s: Settings;
   stagger: number;
   bet: {
@@ -1118,8 +1152,6 @@ function QuestionView({
   onSubmitNumbers: () => void;
   outcome?: Outcome;
 }) {
-  const size = TABLE_CARD[s.cardSize];
-  const otherSize = OTHER_CARD[s.cardSize];
   const fc = s.fourColor;
   const disabled = phase !== "answer";
   const tl = q.kind === "play" || q.kind === "insurance" ? dealTimeline(q, outcome, q.kind === "play" && !!q.watch, stagger) : null;
@@ -1142,94 +1174,91 @@ function QuestionView({
 
   if (q.kind === "play" || q.kind === "insurance") {
     if (!tl) return null;
+    // Every hand on the table: several after a split, with the one being decided lit.
+    const hands = outcome ? outcome.hands.map((h) => h.cards) : q.kind === "play" && q.step ? q.step.hands : [q.hand];
+    const active = !outcome && q.kind === "play" && q.step && hands.length > 1 ? q.step.active : null;
+    const cols = Math.min(hands.length, 2);
+    const vars = {
+      "--hands": hands.length,
+      "--cols": cols,
+      "--rows": Math.ceil(hands.length / cols),
+      "--extra": q.others.length ? 1 : 0,
+      "--bet": wagerUnits !== undefined ? 1 : 0,
+    } as React.CSSProperties;
     return (
-      <div className={`flex w-full flex-col items-center gap-7 ${disabled ? "pointer-events-none" : ""}`}>
-        <div className="flex flex-col items-center gap-1">
-          <div className="flex max-w-full flex-wrap justify-center gap-2 px-4">
-            {outcome ? (
-              outcome.dealer.map((c, i) => <PlayingCard key={i} card={c} size={size} fourColor={fc} {...animProps(tl.dealer[i])} />)
-            ) : (
-              <>
-                <PlayingCard card={q.dealer} size={size} fourColor={fc} {...animProps(tl.dealer[0])} />
-                <PlayingCard size={size} {...animProps(tl.dealer[1])} />
-              </>
-            )}
+      <>
+        <div className="table-cards flex w-full flex-col items-center gap-3 short:row-span-2" data-tray={tray ? "" : undefined} style={vars}>
+          <div className="flex flex-col items-center gap-1">
+            <CardRow n={outcome ? outcome.dealer.length : 2}>
+              {outcome ? (
+                outcome.dealer.map((c, i) => <PlayingCard key={i} card={c} fourColor={fc} {...animProps(tl.dealer[i])} />)
+              ) : (
+                <>
+                  <PlayingCard card={q.dealer} fourColor={fc} {...animProps(tl.dealer[0])} />
+                  <PlayingCard {...animProps(tl.dealer[1])} />
+                </>
+              )}
+            </CardRow>
+            <div className="h-4 text-[0.6875rem] leading-4 text-white/40">{outcome && `Dealer ${handValueLabel(outcome.dealer)}`}</div>
           </div>
-          {outcome && <div className="text-[11px] text-white/40">Dealer {handValueLabel(outcome.dealer)}</div>}
-        </div>
-        <div className="flex h-8 items-center">{q.showTc && q.tc !== undefined && <TcBadge tc={q.tc} />}</div>
-        <div className="flex max-w-full flex-wrap items-end justify-center gap-x-10 gap-y-4 px-4">
+          <div className={`flex min-h-8 w-full items-center justify-center short:min-h-6 ${tray ? "" : "short:hidden"}`}>
+            {q.showTc && q.tc !== undefined ? <TcBadge tc={q.tc} /> : tray}
+          </div>
           {q.others.length > 0 && (
-            <div className="flex gap-1 opacity-80">
-              {q.others.slice(0, Math.ceil(q.others.length / 2)).map((c, i) => (
-                <PlayingCard key={i} card={c} size={otherSize} fourColor={fc} {...animProps(tl.others[i])} />
+            <div className="card-row card-row-small opacity-80" style={{ "--n": q.others.length } as React.CSSProperties}>
+              {q.others.map((c, i) => (
+                <PlayingCard key={i} card={c} size="small" fourColor={fc} {...animProps(tl.others[i])} />
               ))}
             </div>
           )}
-          {outcome ? (
-            <div className="flex max-w-full flex-wrap items-end justify-center gap-8">
-              {outcome.hands.map((h, hi) => (
-                <div key={hi} className="flex flex-col items-center gap-1.5">
-                  <div className="flex max-w-full flex-wrap justify-center gap-1.5">
-                    {h.cards.map((c, i) => (
-                      <PlayingCard key={i} card={c} size={size} fourColor={fc} {...animProps(tl.hands[hi]?.[i])} />
+          <div className="grid grid-cols-[repeat(var(--c),auto)] justify-center gap-x-4 gap-y-2">
+            {hands.map((cards, hi) => {
+              const result = outcome?.hands[hi];
+              return (
+                <div key={hi} className={`flex flex-col items-center gap-1 transition-opacity ${active === null || hi === active ? "" : "opacity-40"}`}>
+                  <CardRow n={cards.length}>
+                    {cards.map((c, i) => (
+                      <PlayingCard key={i} card={c} fourColor={fc} {...animProps(tl.hands[hi]?.[i])} />
                     ))}
-                  </div>
-                  <div className="text-[11px] tabular-nums">
-                    <span className="text-white/45">{h.note}</span>
-                    {s.scoreMode === "bankroll" && wagerUnits !== 0 && (
-                      <span className={`ml-2 ${h.result > 0 ? "text-emerald-300" : h.result < 0 ? "text-rose-300" : "text-white/50"}`}>
-                        {fmtMoney(h.result * s.unit, true)}
+                  </CardRow>
+                  <div className="h-4 whitespace-nowrap text-[0.6875rem] leading-4 tabular-nums text-white/45">
+                    {result ? result.note : active === null ? null : hi === active ? `Hand ${hi + 1} of ${hands.length}` : handValueLabel(cards)}
+                    {result && s.scoreMode === "bankroll" && wagerUnits !== 0 && (
+                      <span className={`ml-2 ${result.result > 0 ? "text-emerald-300" : result.result < 0 ? "text-rose-300" : "text-white/50"}`}>
+                        {fmtMoney(result.result * s.unit, true)}
                       </span>
                     )}
                   </div>
                 </div>
-              ))}
-            </div>
-          ) : q.kind === "play" && q.step && q.step.hands.length > 1 ? (
-            // Split hands side by side; the one being decided is lit.
-            <div className="flex max-w-full flex-wrap items-end justify-center gap-8">
-              {q.step.hands.map((h, hi) => (
-                <div key={hi} className={`flex flex-col items-center gap-1.5 transition-opacity ${hi === q.step!.active ? "" : "opacity-40"}`}>
-                  <div className="flex max-w-full flex-wrap justify-center gap-1.5">
-                    {h.map((c, i) => (
-                      <PlayingCard key={i} card={c} size={size} fourColor={fc} {...animProps(tl.hands[hi]?.[i])} />
-                    ))}
-                  </div>
-                  <div className="text-[11px] text-white/45">{hi === q.step!.active ? `Hand ${hi + 1} of ${q.step!.hands.length}` : handValueLabel(h)}</div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="flex max-w-full flex-wrap justify-center gap-1.5">
-              {q.hand.map((c, i) => (
-                <PlayingCard key={i} card={c} size={size} fourColor={fc} {...animProps(tl.hands[0]?.[i])} />
-              ))}
+              );
+            })}
+          </div>
+          {wagerUnits === undefined && outcome?.insurance !== undefined && s.scoreMode === "bankroll" && (
+            <div className="text-[0.6875rem] text-white/45">
+              Insurance <span className={outcome.insurance > 0 ? "text-emerald-300" : "text-rose-300"}>{fmtMoney(outcome.insurance * s.unit, true)}</span>
             </div>
           )}
-          {q.others.length > 1 && (
-            <div className="flex gap-1 opacity-80">
-              {q.others.slice(Math.ceil(q.others.length / 2)).map((c, i) => (
-                <PlayingCard key={i} card={c} size={otherSize} fourColor={fc} {...animProps(tl.others[i + Math.ceil(q.others.length / 2)])} />
-              ))}
+          {wagerUnits !== undefined && (
+            // The betting circle in front of the player, as on a real table.
+            <div className="flex flex-col items-center gap-1" title="Your bet on this hand">
+              <div className="low:hidden flex h-[4.75rem] w-[4.75rem] items-end justify-center rounded-full border-2 border-dashed border-white/25 bg-black/10 pb-[0.875rem]">
+                {wagerUnits > 0 && <ChipStack chips={chipsFor(wagerUnits, s.unit)} unit={s.unit} size={44} />}
+              </div>
+              <span className="text-[0.6875rem] leading-4 tabular-nums text-white/55">
+                {wagerUnits > 0 ? `$${wagerUnits * s.unit}` : "Sitting out"}
+                {outcome?.insurance !== undefined && s.scoreMode === "bankroll" && wagerUnits > 0 && (
+                  <>
+                    {" · Insurance "}
+                    <span className={outcome.insurance > 0 ? "text-emerald-300" : "text-rose-300"}>{fmtMoney(outcome.insurance * s.unit, true)}</span>
+                  </>
+                )}
+              </span>
             </div>
           )}
         </div>
-        {wagerUnits !== undefined && (
-          // The betting circle in front of the player, as on a real table.
-          <div className="-mt-3 flex flex-col items-center gap-1" title="Your bet on this hand">
-            <div className="flex h-[76px] w-[76px] items-end justify-center rounded-full border-2 border-dashed border-white/25 bg-black/10 pb-[14px]">
-              {wagerUnits > 0 && <ChipStack chips={chipsFor(wagerUnits, s.unit)} unit={s.unit} size={44} />}
-            </div>
-            <span className="text-[11px] tabular-nums text-white/55">{wagerUnits > 0 ? `$${wagerUnits * s.unit}` : "Sitting out"}</span>
-          </div>
-        )}
-        {outcome?.insurance !== undefined && s.scoreMode === "bankroll" && wagerUnits !== 0 && (
-          <div className="text-[11px] text-white/45">
-            Insurance <span className={outcome.insurance > 0 ? "text-emerald-300" : "text-rose-300"}>{fmtMoney(outcome.insurance * s.unit, true)}</span>
-          </div>
-        )}
-        <div className={`mt-2 flex min-h-16 flex-wrap justify-center gap-2 transition-opacity ${disabled ? "opacity-40" : ""} ${q.kind === "play" && q.watch ? "invisible" : ""}`}>
+        <div
+          className={`flex w-full max-w-xl roomy:max-w-md flex-wrap justify-center gap-2 transition-opacity ${disabled ? "pointer-events-none opacity-40" : ""} ${q.kind === "play" && q.watch ? "invisible" : ""}`}
+        >
           {q.kind === "play" ? (
             (["H", "S", "D", "P", "R"] as Action[]).map((a) =>
               q.allowed.includes(a) ? (
@@ -1238,18 +1267,20 @@ function QuestionView({
             )
           ) : (
             <>
-              <div className="w-full pb-1 text-center text-sm text-white/60">Insurance?</div>
+              <div className="w-full text-center text-sm text-white/60">Insurance?</div>
               <ActionButton label="Insure" k="Y" hint={s.keyHints} onClick={() => onAnswer(true)} />
               <ActionButton label="No" k="N" hint={s.keyHints} onClick={() => onAnswer(false)} />
             </>
           )}
         </div>
-      </div>
+      </>
     );
   }
 
   if (q.kind === "bet") {
     return (
+      <>
+      <div className="flex w-full justify-center short:col-span-2 roomy:hidden">{tray}</div>
       <BetView
         q={q}
         unit={s.unit}
@@ -1267,6 +1298,7 @@ function QuestionView({
         onSitOut={bet.sitOut}
         onDeal={bet.deal}
       />
+      </>
     );
   }
 
@@ -1277,9 +1309,9 @@ function QuestionView({
     const group = q.flash.slice(flashIdx, flashIdx + s.flashGroup);
     return (
       <div className="flex flex-col items-center gap-6">
-        <div key={flashIdx} className="flex gap-2">
+        <div key={flashIdx} className="flash-cards flex gap-2" style={{ "--n": Math.min(s.flashGroup, q.flash.length) } as React.CSSProperties}>
           {group.map((c, i) => (
-            <PlayingCard key={i} card={c} size={size} fourColor={fc} className="anim-flash" style={{ animationDelay: `${i * 40}ms` }} />
+            <PlayingCard key={i} card={c} fourColor={fc} className="anim-flash" style={{ animationDelay: `${i * 40}ms` }} />
           ))}
         </div>
         <div className="text-xs tabular-nums text-white/30">
@@ -1294,13 +1326,17 @@ function QuestionView({
 
   return (
     <form
-      className="flex flex-col items-center gap-5"
+      className={`flex flex-col items-center gap-4 ${q.tray ? "short:grid short:grid-cols-[auto_auto] short:gap-x-10" : ""}`}
       onSubmit={(e) => {
         e.preventDefault();
         onSubmitNumbers();
       }}
     >
-      {q.tray && <DiscardTray tray={q.tray} decks={s.decks} reveal={phase === "feedback"} />}
+      {q.tray && (
+        <div className="short:row-span-3">
+          <DiscardTray tray={q.tray} decks={s.decks} reveal={phase === "feedback"} height="clamp(7rem, 100cqh - 22rem, 22rem)" />
+        </div>
+      )}
       <div className="text-center">
         <div className="text-xl text-white/85">{q.prompt}</div>
         {q.sub && <div className="mt-1 text-sm text-white/45">{q.sub}</div>}
@@ -1340,57 +1376,83 @@ function QuestionView({
         </>
       )}
       {!disabled && (
-        <button className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-medium text-white hover:bg-emerald-400">
-          Submit <CornerDownLeft size={13} />
+        <button className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-medium text-white hover:bg-emerald-400 pointer-coarse:px-8 pointer-coarse:py-3 pointer-coarse:text-sm">
+          Submit <CornerDownLeft size="0.8125rem" />
         </button>
       )}
     </form>
   );
 }
 
+// Card edges: a thin line every few pixels, like a real stack seen from the side.
+const cardEdges = (dir: "top" | "right") => `repeating-linear-gradient(to ${dir}, rgba(255,255,255,0.92) 0 2px, rgba(180,180,180,0.9) 2px 3px)`;
+
 /** Side-on discard tray: the stack's height is all you get, plus a one-deck stack for scale. */
-function DiscardTray({ tray, decks, reveal, height = 260 }: { tray: NonNullable<NumberQ["tray"]>; decks: number; reveal: boolean; height?: number }) {
-  const H = height;
-  const perDeck = H / decks;
-  const h = (tray.played / tray.total) * H;
-  // Card edges: a thin line every few pixels, like a real stack seen from the side.
-  const edges = "repeating-linear-gradient(to top, rgba(255,255,255,0.92) 0 2px, rgba(180,180,180,0.9) 2px 3px)";
+function DiscardTray({ tray, decks, reveal, height }: { tray: Tray; decks: number; reveal: boolean; /** any CSS length */ height: string }) {
+  const played = tray.played / tray.total;
   return (
-    <div className="flex items-end gap-6">
+    <div className="flex items-end gap-6" style={{ "--h": height } as React.CSSProperties}>
       <div className="flex flex-col items-center gap-1.5">
-        <div className="relative rounded-b-md border-x-2 border-b-2 border-white/25 bg-black/25" style={{ height: H, width: H / 2 }}>
-          <div className="absolute inset-x-1 bottom-1 rounded-sm shadow-[0_-1px_0_rgba(0,0,0,0.3)]" style={{ height: Math.max(0, h - 4), background: edges }} />
+        <div className="relative h-(--h) w-[calc(var(--h)/2)] rounded-b-md border-x-2 border-b-2 border-white/25 bg-black/25">
+          <div className="absolute inset-x-1 bottom-0 rounded-sm" style={{ height: `${played * 100}%`, background: cardEdges("top") }} />
           {reveal &&
             Array.from({ length: decks - 1 }, (_, i) => (
               // Marked in decks left, which is what was asked.
-              <div key={i} className="absolute inset-x-0 z-10 border-t-2 border-dashed border-amber-500" style={{ bottom: (i + 1) * perDeck }}>
-                <span className="absolute -right-6 -top-2.5 text-[11px] tabular-nums text-amber-200">{decks - i - 1}</span>
+              <div key={i} className="absolute inset-x-0 z-10 border-t-2 border-dashed border-amber-500" style={{ bottom: `${((i + 1) / decks) * 100}%` }}>
+                <span className="absolute -right-5 -top-2.5 text-[0.6875rem] tabular-nums text-amber-200">{decks - i - 1}</span>
               </div>
             ))}
         </div>
-        <span className="text-[11px] text-white/40">Discards</span>
+        <span className="text-[0.6875rem] text-white/40">Discards</span>
       </div>
       {decks > 1 && (
         <div className="flex flex-col items-center gap-1.5 opacity-70">
-          <div className="rounded-sm" style={{ height: perDeck, width: H / 5.5, background: edges }} />
-          <span className="text-[11px] text-white/40">1 deck</span>
+          <div className="w-[calc(var(--h)/5.5)] rounded-sm" style={{ height: `calc(var(--h) / ${decks})`, background: cardEdges("top") }} />
+          <span className="whitespace-nowrap text-[0.6875rem] text-white/40">1 deck</span>
         </div>
       )}
     </div>
   );
 }
 
+/** The same tray laid on its side, for windows with no room beside the cards. */
+function FlatTray({ tray, decks }: { tray: Tray; decks: number }) {
+  return (
+    <div className="flex w-full max-w-sm items-center gap-3 roomy:hidden" title="Discard tray">
+      <span className="text-[0.6875rem] text-white/40">Discards</span>
+      <div className="flex-1">
+        <div className="relative h-6 rounded-r-md border-y-2 border-r-2 border-white/25 bg-black/25">
+          <div className="absolute inset-y-0.5 left-0 rounded-sm" style={{ width: `${(tray.played / tray.total) * 100}%`, background: cardEdges("right") }} />
+        </div>
+        {decks > 1 && (
+          <div className="mt-1 flex items-center gap-1.5 opacity-70">
+            <div className="h-1.5 rounded-sm" style={{ width: `${100 / decks}%`, background: cardEdges("right") }} />
+            <span className="text-[0.625rem] leading-none text-white/50">1 deck</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** A row of table cards that fans out instead of wrapping when it's short of room. */
+function CardRow({ n, children }: { n: number; children: ReactNode }) {
+  return (
+    <div className="card-row" style={{ "--n": n } as React.CSSProperties}>
+      {children}
+    </div>
+  );
+}
+
 /** EV duel: two spots, tap the one worth more. Feedback shows each spot's best play and EV. */
 function DuelView({ q, s, phase, onAnswer }: { q: DuelQ; s: Settings; phase: Phase; onAnswer: (a: Answer) => void }) {
-  // Two spots have to fit side by side, so a step smaller than the table cards.
-  const size = s.cardSize === "lg" ? "lg" : "md";
   const reveal = phase === "feedback";
   const spot = (x: DuelSpot, i: 0 | 1) => (
     <button
       key={i}
       disabled={phase !== "answer"}
       onClick={() => onAnswer(i)}
-      className={`group flex min-w-44 flex-col items-center gap-4 rounded-2xl border px-6 py-5 transition-colors ${
+      className={`group flex flex-col items-center gap-3 rounded-2xl border px-3 py-4 short:py-2 @xl/stage:px-6 transition-colors ${
         reveal
           ? q.answer === i
             ? "border-emerald-400/60 bg-emerald-500/10"
@@ -1398,10 +1460,10 @@ function DuelView({ q, s, phase, onAnswer }: { q: DuelQ; s: Settings; phase: Pha
           : "border-white/15 bg-black/20 hover:border-white/35 hover:bg-black/30"
       }`}
     >
-      <PlayingCard card={x.dealer} size={size} fourColor={s.fourColor} />
+      <PlayingCard card={x.dealer} fourColor={s.fourColor} />
       <div className="flex gap-1.5">
         {x.hand.map((c, j) => (
-          <PlayingCard key={j} card={c} size={size} fourColor={s.fourColor} />
+          <PlayingCard key={j} card={c} fourColor={s.fourColor} />
         ))}
       </div>
       <div className="h-9 text-center text-xs tabular-nums">
@@ -1411,20 +1473,20 @@ function DuelView({ q, s, phase, onAnswer }: { q: DuelQ; s: Settings; phase: Pha
             <div className={`text-sm font-medium ${x.ev >= 0 ? "text-emerald-300" : "text-rose-300"}`}>{fmtEv(x.ev)}</div>
           </>
         ) : (
-          s.keyHints && <kbd className="rounded bg-black/25 px-1.5 font-sans text-[10px] text-white/60">{i + 1}</kbd>
+          s.keyHints && <kbd className="pointer-coarse:hidden rounded bg-black/25 px-1.5 font-sans text-[0.625rem] text-white/60">{i + 1}</kbd>
         )}
       </div>
     </button>
   );
   return (
-    <div className="flex flex-col items-center gap-6">
+    <div className="duel-cards flex flex-col items-center gap-5 short:gap-2">
       <div className="text-center">
         <div className="text-xl text-white/85">Which spot is worth more?</div>
         <div className="mt-1 text-sm text-white/45">Both played perfectly, neutral count</div>
       </div>
-      <div className="flex flex-wrap items-center justify-center gap-5">
+      <div className="flex items-center justify-center gap-2 @xl/stage:gap-5">
         {spot(q.spots[0], 0)}
-        <span className="text-xs uppercase tracking-widest text-white/30">vs</span>
+        <span className="hidden text-xs uppercase tracking-widest text-white/30 @xl/stage:block">vs</span>
         {spot(q.spots[1], 1)}
       </div>
     </div>
@@ -1468,23 +1530,26 @@ function Home({
   const countingOpen = training ? s.train.count || s.train.bet || s.train.deviations : s.exercise === "flash";
   const preset = matchPreset(s);
   const [allPresets, setAllPresets] = useState(false);
-  const label = "mb-2 text-[11px] uppercase tracking-[0.14em] text-white/40";
+  const label = "mb-2 text-[0.6875rem] uppercase tracking-[0.14em] text-white/40";
 
   return (
-    <div className="flex flex-1 flex-col">
-      <header className="flex justify-end gap-1 px-5 py-3">
+    <div className="@container flex min-h-0 flex-1 flex-col">
+      <header className="flex shrink-0 justify-end gap-1 px-4 py-2 @md:px-5 @md:py-3">
         <IconButton onClick={onStats} title="Stats and session reviews">
-          <BarChart3 size={16} />
+          <BarChart3 size="1rem" />
         </IconButton>
         <IconButton onClick={onCharts} title="Charts (C)">
-          <TableProperties size={16} />
+          <TableProperties size="1rem" />
         </IconButton>
         <IconButton onClick={onSettings} title="Settings">
-          <SettingsIcon size={16} />
+          <SettingsIcon size="1rem" />
         </IconButton>
       </header>
 
-      <div className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center gap-9 px-6 pb-16">
+      {/* Only the options scroll, so Start is always in view. */}
+      <div className="flex min-h-0 flex-1 flex-col justify-center @md:pb-4">
+        <div className="min-h-0 overflow-y-auto">
+        <div className="mx-auto flex w-full max-w-xl flex-col gap-7 px-4 pb-4 @md:gap-9 @md:px-6">
         <h1 className="text-3xl font-light tracking-tight">Joe’s Blackjack Trainer</h1>
 
         <div className="space-y-6">
@@ -1571,16 +1636,16 @@ function Home({
                 className="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-sm text-white/45 hover:text-white"
               >
                 {allPresets ? "Fewer" : `More (${PRESETS.filter((p) => !p.main && p.id !== preset?.id).length})`}
-                <ChevronDown size={14} className={`transition-transform ${allPresets ? "rotate-180" : ""}`} />
+                <ChevronDown size="0.875rem" className={`transition-transform ${allPresets ? "rotate-180" : ""}`} />
               </button>
             </div>
             <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
               {ruleTags(s).map((t) => (
-                <span key={t} className="rounded-full bg-black/20 px-2.5 py-0.5 text-[11px] text-white/60">
+                <span key={t} className="rounded-full bg-black/20 px-2.5 py-0.5 text-[0.6875rem] text-white/60">
                   {t}
                 </span>
               ))}
-              <button onClick={onSettings} className="ml-1 text-[11px] text-white/45 underline-offset-2 hover:text-white hover:underline">
+              <button onClick={onSettings} className="ml-1 text-[0.6875rem] text-white/45 underline-offset-2 hover:text-white hover:underline">
                 Edit rules
               </button>
             </div>
@@ -1588,7 +1653,7 @@ function Home({
         </div>
 
         {/* One label column; rows that don't apply dim rather than disappear, so nothing shifts. */}
-        <div className="grid grid-cols-[6rem_auto] items-center justify-start justify-items-start gap-x-3 gap-y-3 text-sm">
+        <div className="grid items-center justify-start justify-items-start gap-x-3 gap-y-1.5 text-sm *:even:mb-2 @md:grid-cols-[6rem_auto] @md:gap-y-3 @md:*:even:mb-0">
           <span className="text-white/45">Session</span>
           <Segmented
             value={s.sessionMode === "endless" ? "endless" : s.sessionMode === "timed" ? `t${s.sessionMinutes}` : `q${s.sessionQuestions}`}
@@ -1686,13 +1751,16 @@ function Home({
           </div>
         </div>
 
-        <div className="flex items-center gap-4">
+        </div>
+        </div>
+
+        <div className="mx-auto flex w-full max-w-xl shrink-0 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-4 @md:px-6">
           <button
             onClick={onStart}
             disabled={!canStart}
             className="flex items-center gap-2 rounded-xl bg-emerald-400 px-8 py-3 text-sm font-semibold text-emerald-950 shadow-lg shadow-emerald-500/30 hover:bg-emerald-300 disabled:opacity-30"
           >
-            <Play size={15} fill="currentColor" />
+            <Play size="0.9375rem" fill="currentColor" />
             Start
           </button>
           <button
@@ -1700,7 +1768,7 @@ function Home({
             title={history.length ? `${history.length} sessions, best ${best.toLocaleString()} pts` : "No sessions yet"}
             className="flex items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-5 py-3 text-sm font-medium text-white/75 hover:border-white/30 hover:text-white"
           >
-            <BarChart3 size={15} />
+            <BarChart3 size="0.9375rem" />
             Stats
           </button>
           {(error || problem) && <span className="text-sm text-rose-300">{error ?? problem}</span>}
@@ -1756,9 +1824,9 @@ function BetStrategyPicker({
 
   const tc = ["≤1", "2", "3", "4", "5", "6+"];
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-6 backdrop-blur-[2px]" onMouseDown={onCancel}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-[min(1.5rem,2vw)] backdrop-blur-[2px]" onMouseDown={onCancel}>
       <div
-        className="w-full max-w-lg rounded-2xl border border-white/10 bg-zinc-950 p-6 text-white shadow-2xl"
+        className="@container max-h-full w-full max-w-lg overflow-y-auto rounded-2xl border border-white/10 bg-zinc-950 p-4 sm:p-6 text-white shadow-2xl"
         onMouseDown={(e) => e.stopPropagation()}
         role="dialog"
         aria-label="Choose a betting strategy"
@@ -1776,19 +1844,19 @@ function BetStrategyPicker({
                 key={o.id}
                 onClick={() => setSel(o.id)}
                 onDoubleClick={() => onStart(o.id === "custom" ? s : { ...s, ...o.bet, betPreset: o.id })}
-                className={`flex w-full items-center gap-4 rounded-xl border px-4 py-3 text-left transition-colors ${
+                className={`flex w-full flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border px-4 py-3 text-left transition-colors ${
                   on ? "border-emerald-300 bg-emerald-400/15" : "border-white/10 bg-white/[0.03] hover:border-white/25"
                 }`}
               >
-                {s.keyHints && <kbd className="rounded bg-white/10 px-1.5 font-sans text-[10px] text-white/55">{i + 1}</kbd>}
-                <div className="min-w-0 flex-1">
+                {s.keyHints && <kbd className="pointer-coarse:hidden rounded bg-white/10 px-1.5 font-sans text-[0.625rem] text-white/55">{i + 1}</kbd>}
+                <div className="min-w-0 flex-1 basis-40">
                   <div className={`text-sm font-medium ${on ? "text-emerald-100" : "text-white/90"}`}>{o.name}</div>
-                  <div className="text-[11px] text-white/45">{o.blurb}</div>
+                  <div className="text-[0.6875rem] text-white/45">{o.blurb}</div>
                 </div>
                 <div className="flex shrink-0 gap-1">
                   {o.bet.ramp.map((u, k) => (
                     <div key={k} className="flex w-7 flex-col items-center rounded bg-black/30 py-0.5" title={`TC ${tc[k]}: ${u} unit${u === 1 ? "" : "s"}`}>
-                      <span className="text-[8px] text-white/35">{tc[k]}</span>
+                      <span className="text-[0.5rem] text-white/35">{tc[k]}</span>
                       <span className="text-xs tabular-nums text-white/85">{u}</span>
                     </div>
                   ))}
@@ -1804,7 +1872,7 @@ function BetStrategyPicker({
           </p>
         )}
 
-        <div className="mt-6 flex items-center justify-between">
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
           <button onClick={onSettings} className="text-xs text-white/50 underline-offset-2 hover:text-white hover:underline">
             Fine-tune in Settings
           </button>
@@ -1847,7 +1915,7 @@ function Summary({
   const net = stats.bank - s.bankroll;
   const heading = bankroll ? (stats.bank < s.unit ? "Busted" : net >= 0 ? "Walked away up" : "Walked away down") : stats.score >= best && stats.score > 0 ? "New best" : "Session complete";
   return (
-    <div className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center gap-8 px-6 py-12">
+    <div className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center gap-8 px-4 py-8 sm:px-6 sm:py-12">
       <div>
         <div className="text-xs uppercase tracking-[0.2em] text-white/40">{heading}</div>
         <div className="mt-2 flex items-baseline gap-4">
@@ -1855,7 +1923,7 @@ function Summary({
           {bankroll && <span className={`text-lg tabular-nums ${net >= 0 ? "text-emerald-300" : "text-rose-300"}`}>{fmtMoney(net, true)}</span>}
         </div>
       </div>
-      <div className="grid grid-cols-4 gap-4 text-sm">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(6.5rem,1fr))] gap-4 text-sm">
         {[
           ["Accuracy", `${accuracy}%`],
           ["Answered", `${stats.correct}/${stats.total}`],
@@ -1897,7 +1965,7 @@ function Summary({
       )}
       {stats.mistakes.length > 0 && (
         <div>
-          <div className="mb-2 text-[11px] uppercase tracking-[0.14em] text-white/35">Mistakes</div>
+          <div className="mb-2 text-[0.6875rem] uppercase tracking-[0.14em] text-white/35">Mistakes</div>
           <div className="max-h-48 space-y-1 overflow-y-auto pr-2 text-xs">
             {stats.mistakes.map((m, i) => (
               <div key={i} className="flex justify-between gap-4 border-b border-white/5 py-1.5">
@@ -1912,12 +1980,12 @@ function Summary({
         </div>
       )}
       <div className="text-xs text-white/30">Session time {fmtTime(durationMs)}</div>
-      <div className="flex gap-3">
+      <div className="flex flex-wrap gap-3">
         <button
           onClick={onAgain}
           className="flex items-center gap-2 rounded-xl bg-emerald-400 px-6 py-2.5 text-sm font-semibold text-emerald-950 shadow-lg shadow-emerald-500/30 hover:bg-emerald-300"
         >
-          Again <CornerDownLeft size={15} className="opacity-60" />
+          Again <CornerDownLeft size="0.9375rem" className="opacity-60" />
         </button>
         <button onClick={onHome} className="rounded-xl border border-white/15 px-6 py-2.5 text-sm text-white/70 hover:bg-white/10">
           Home

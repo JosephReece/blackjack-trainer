@@ -1,68 +1,145 @@
 "use client";
 
-import { ArrowLeft, ChevronRight, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { ArrowLeft, ArrowRight, Check, ChevronRight, Trash2, X } from "lucide-react";
+import { ReactNode, useMemo, useState } from "react";
 import { fmtSigned } from "@/lib/engine";
 import { MistakeRecord, errorType, fmtUnits } from "@/lib/review";
 import { CATEGORY_LABEL, SessionRecord } from "@/lib/settings";
 import { Segmented } from "./controls";
 
-const OLD_LABEL = CATEGORY_LABEL;
-const CAT_LABEL = CATEGORY_LABEL;
-
-const fmtDate = (d: number) => new Date(d).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const fmtDate = (d: number) => new Date(d).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const dollars = (n: number) => {
   const a = Math.round(Math.abs(n) * 100) / 100;
   return `$${a.toLocaleString(undefined, { minimumFractionDigits: Number.isInteger(a) ? 0 : 2, maximumFractionDigits: 2 })}`;
 };
 const fmtMoney = (n: number) => `${n < 0 ? "−" : n > 0 ? "+" : ""}${dollars(n)}`;
-const fmtDollars = (n: number) => `$${n < 10 ? n.toFixed(2) : Math.round(n).toLocaleString()}`;
+const fmtDollars = (n: number) => (n > 0 && n < 0.01 ? "under 1¢" : `$${n < 10 ? n.toFixed(2) : Math.round(n).toLocaleString()}`);
 const pct = (c: number, t: number) => (t ? Math.round((c / t) * 100) : 0);
-const label = "mb-2 text-[11px] uppercase tracking-[0.14em] text-white/35";
+const times = (n: number) => (n === 1 ? "once" : n === 2 ? "twice" : `${n} times`);
+const areas = (h: SessionRecord) => h.drills.map((d) => CATEGORY_LABEL[d] ?? d).join(", ");
+const result = (h: SessionRecord) => (h.mode === "bankroll" ? fmtMoney(h.net ?? 0) : `${h.score.toLocaleString()} pts`);
+
+/** Most rows a list shows before "Show all". */
+const SHORT = 5;
 
 function DeleteButton({ onDelete, compact }: { onDelete: () => void; compact?: boolean }) {
   const [armed, setArmed] = useState(false);
   return (
     <button
-      onClick={(e) => {
-        e.stopPropagation();
-        if (armed) onDelete();
-        else setArmed(true);
-      }}
+      onClick={() => (armed ? onDelete() : setArmed(true))}
       onMouseLeave={() => setArmed(false)}
+      onBlur={() => setArmed(false)}
       title="Delete session"
-      className={`flex h-7 items-center gap-1 rounded-md px-2 text-xs transition-colors ${
-        armed ? "bg-rose-500/25 text-rose-200" : "text-white/30 hover:bg-white/10 hover:text-white/80"
+      className={`flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm transition-colors ${
+        armed ? "bg-rose-500/25 text-rose-200" : "text-white/40 hover:bg-white/10 hover:text-white/80"
       }`}
     >
-      <Trash2 size={14} />
+      <Trash2 size="1rem" />
       {(armed || !compact) && <span>{armed ? "Delete?" : "Delete"}</span>}
     </button>
   );
 }
 
-function Bar({ value, max, tone = "bg-rose-400/70" }: { value: number; max: number; tone?: string }) {
+function BackButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
-    <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/10">
-      <div className={`h-full rounded-full ${tone}`} style={{ width: `${max ? (value / max) * 100 : 0}%` }} />
-    </div>
+    <button onClick={onClick} className="-ml-2 mb-2 flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm text-white/60 hover:bg-white/10 hover:text-white">
+      <ArrowLeft size="1rem" /> {children}
+    </button>
   );
 }
 
-function Kpis({ items }: { items: [string, string][] }) {
+function Panel({ title, hint, action, children }: { title: string; hint?: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-      {items.map(([k, v]) => (
-        <div key={k}>
-          <div className="text-xs text-white/40">{k}</div>
-          <div className="mt-1 text-lg tabular-nums">{v}</div>
+    <section className="rounded-2xl bg-black/20 p-4 @md:p-6">
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-base font-medium">{title}</h3>
+          {hint && <p className="mt-0.5 text-sm text-white/50">{hint}</p>}
+        </div>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+interface Tile {
+  label: string;
+  value: string;
+  /** what the number means, in words */
+  note: string;
+}
+
+function Tiles({ items }: { items: Tile[] }) {
+  return (
+    <div className={`grid grid-cols-2 gap-3 ${items.length === 3 ? "@2xl:grid-cols-3" : "@2xl:grid-cols-4"}`}>
+      {items.map((x, i) => (
+        <div key={x.label} className={`rounded-2xl bg-black/20 p-4 ${items.length === 3 && i === 2 ? "col-span-2 @2xl:col-span-1" : ""}`}>
+          <div className="text-sm text-white/60">{x.label}</div>
+          <div className="mt-1 text-3xl font-light">{x.value}</div>
+          <div className="mt-1 text-sm text-white/50">{x.note}</div>
         </div>
       ))}
     </div>
   );
 }
 
-function ErrorTypes({ mistakes }: { mistakes: MistakeRecord[] }) {
+function ShowAll({ total, open, onToggle }: { total: number; open: boolean; onToggle: () => void }) {
+  if (total <= SHORT) return null;
+  return (
+    <button onClick={onToggle} aria-expanded={open} className="mt-3 rounded-lg px-2 py-1.5 text-sm text-white/60 hover:bg-white/10 hover:text-white">
+      {open ? "Show fewer" : `Show all ${total}`}
+    </button>
+  );
+}
+
+/** A name, a bar and one number; anything else goes underneath in words. */
+function BarRow({ name, value, note, share, tone }: { name: string; value: string; note: string; share: number; tone: string }) {
+  return (
+    <li>
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="text-sm text-white/90">{name}</span>
+        <span className="text-sm font-medium tabular-nums">{value}</span>
+      </div>
+      <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-white/10">
+        <div className={`h-full rounded-full ${tone}`} style={{ width: `${share}%` }} />
+      </div>
+      <div className="mt-1 text-xs text-white/50">{note}</div>
+    </li>
+  );
+}
+
+function Accuracy({ byCat }: { byCat: Record<string, { c: number; t: number }> }) {
+  const rows = Object.entries(byCat)
+    .filter(([, v]) => v.t > 0)
+    .sort((a, b) => a[1].c / a[1].t - b[1].c / b[1].t);
+  return (
+    <Panel title="Accuracy by area" hint="Weakest first">
+      {rows.length === 0 ? (
+        <p className="text-sm text-white/50">Nothing answered yet.</p>
+      ) : (
+        <ul className="space-y-4">
+          {rows.map(([k, v]) => {
+            const p = pct(v.c, v.t);
+            return (
+              <BarRow
+                key={k}
+                name={CATEGORY_LABEL[k] ?? k}
+                value={`${p}%`}
+                note={`${v.c.toLocaleString()} of ${v.t.toLocaleString()} right`}
+                share={p}
+                tone={p >= 90 ? "bg-emerald-400" : p >= 70 ? "bg-amber-300" : "bg-rose-400"}
+              />
+            );
+          })}
+        </ul>
+      )}
+    </Panel>
+  );
+}
+
+function MistakeTypes({ mistakes }: { mistakes: MistakeRecord[] }) {
+  const [open, setOpen] = useState(false);
   const rows = useMemo(() => {
     const m = new Map<string, { n: number; ev: number }>();
     for (const x of mistakes) {
@@ -74,208 +151,210 @@ function ErrorTypes({ mistakes }: { mistakes: MistakeRecord[] }) {
     }
     return [...m.entries()].sort((a, b) => b[1].n - a[1].n);
   }, [mistakes]);
-  if (!rows.length) return <p className="text-xs text-white/35">No mistakes recorded.</p>;
-  const max = rows[0][1].n;
   return (
-    <div className="space-y-2">
-      {rows.map(([k, r]) => (
-        <div key={k} className="flex items-center gap-3 text-xs">
-          <span className="w-32 text-white/70">{k}</span>
-          <Bar value={r.n} max={max} />
-          <span className="w-10 text-right tabular-nums text-white/60">{r.n}</span>
-          <span className="w-16 text-right tabular-nums text-white/40">{r.ev > 0 ? fmtUnits(r.ev) : "—"}</span>
-        </div>
-      ))}
-      <div className="flex justify-end gap-3 text-[10px] text-white/25">
-        <span className="w-10 text-right">count</span>
-        <span className="w-16 text-right">EV lost</span>
-      </div>
+    <Panel title="Kinds of mistake" hint="Most common first">
+      {rows.length === 0 ? (
+        <p className="text-sm text-white/50">No mistakes yet.</p>
+      ) : (
+        <ul className="space-y-4">
+          {rows.slice(0, open ? undefined : SHORT).map(([k, r]) => (
+            <BarRow key={k} name={k} value={String(r.n)} note={r.ev > 0 ? `cost ${fmtUnits(r.ev)}` : "no EV cost"} share={(r.n / rows[0][1].n) * 100} tone="bg-white/50" />
+          ))}
+        </ul>
+      )}
+      <ShowAll total={rows.length} open={open} onToggle={() => setOpen(!open)} />
+    </Panel>
+  );
+}
+
+/** What you answered, then what was right. */
+function Answers({ given, correct }: { given: string; correct: string }) {
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-white/70">
+      <X size="0.875rem" strokeWidth={3} className="text-rose-300" aria-label="You answered" />
+      <span>{given}</span>
+      <ArrowRight size="0.875rem" className="text-white/35" aria-hidden />
+      <Check size="0.875rem" strokeWidth={3} className="text-emerald-300" aria-label="Correct answer" />
+      <span>{correct}</span>
     </div>
   );
 }
 
-function CategoryAccuracy({ byCat }: { byCat: Record<string, { c: number; t: number }> }) {
-  const rows = Object.entries(byCat).sort((a, b) => pct(a[1].c, a[1].t) - pct(b[1].c, b[1].t));
+interface Spot {
+  situation: string;
+  given: string;
+  correct: string;
+  n: number;
+  ev: number;
+}
+
+/** Repeated mistakes grouped by hand and answer, most expensive first. */
+function groupSpots(mistakes: MistakeRecord[]): Spot[] {
+  const m = new Map<string, Spot>();
+  for (const x of mistakes) {
+    if (x.timeout) continue;
+    const k = `${x.situation}|${x.given}|${x.correct}`;
+    const r = m.get(k) ?? { situation: x.situation, given: x.given, correct: x.correct, n: 0, ev: 0 };
+    r.n++;
+    r.ev += x.evLoss ?? 0;
+    m.set(k, r);
+  }
+  return [...m.values()].sort((a, b) => b.ev - a.ev || b.n - a.n);
+}
+
+function Spots({ spots, unit }: { spots: Spot[]; unit: number }) {
+  const [open, setOpen] = useState(false);
+  // Without an EV cost (counting answers, say) a spot can't be ranked by what it costs you.
+  const rows = spots.filter((r) => r.ev > 0).slice(0, 20);
   if (!rows.length) return null;
   return (
-    <div className="space-y-2">
-      {rows.map(([k, v]) => {
-        const p = pct(v.c, v.t);
-        return (
-          <div key={k} className="flex items-center gap-3 text-xs">
-            <span className="w-32 text-white/70">{CAT_LABEL[k] ?? k}</span>
-            <Bar value={p} max={100} tone={p >= 90 ? "bg-emerald-400" : p >= 70 ? "bg-amber-300" : "bg-rose-400"} />
-            <span className="w-10 text-right tabular-nums text-white/80">{p}%</span>
-            <span className="w-14 text-right tabular-nums text-white/35">
-              {v.c}/{v.t}
-            </span>
-          </div>
-        );
-      })}
-    </div>
+    <Panel title="What to practise" hint="The hands costing you the most">
+      <ul className="divide-y divide-white/10">
+        {rows.slice(0, open ? undefined : SHORT).map((r) => (
+          <li key={`${r.situation}|${r.given}|${r.correct}`} className="flex items-center justify-between gap-4 py-3 first:pt-0">
+            <div className="min-w-0">
+              <div className="text-base">{r.situation}</div>
+              <Answers given={r.given} correct={r.correct} />
+            </div>
+            <div className="shrink-0 text-right">
+              <div className="text-base tabular-nums">{fmtUnits(r.ev)}</div>
+              <div className="mt-1 text-sm text-white/50">
+                {times(r.n)}, {fmtDollars(r.ev * unit)}
+              </div>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <ShowAll total={rows.length} open={open} onToggle={() => setOpen(!open)} />
+    </Panel>
   );
 }
 
-function CostliestSpots({ mistakes, unit }: { mistakes: MistakeRecord[]; unit: number }) {
-  const rows = useMemo(() => {
-    const m = new Map<string, { situation: string; given: string; correct: string; n: number; ev: number }>();
-    for (const x of mistakes) {
-      if (x.timeout) continue;
-      const k = `${x.situation}|${x.given}`;
-      const r = m.get(k) ?? { situation: x.situation, given: x.given, correct: x.correct, n: 0, ev: 0 };
-      r.n++;
-      r.ev += x.evLoss ?? 0;
-      m.set(k, r);
-    }
-    return [...m.values()].sort((a, b) => b.ev - a.ev || b.n - a.n).slice(0, 12);
-  }, [mistakes]);
-  if (!rows.length) return <p className="text-xs text-white/35">No mistakes recorded.</p>;
+function EvNote({ unit }: { unit: number }) {
   return (
-    <table className="w-full text-left text-xs tabular-nums">
-      <thead className="text-white/35">
-        <tr>
-          <th className="py-1 font-normal">Spot</th>
-          <th className="font-normal">You</th>
-          <th className="font-normal">Correct</th>
-          <th className="text-right font-normal">Times</th>
-          <th className="text-right font-normal">EV lost</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((r) => (
-          <tr key={`${r.situation}|${r.given}`} className="border-t border-white/5">
-            <td className="py-1.5 text-white/85">{r.situation}</td>
-            <td className="text-rose-300/80">{r.given}</td>
-            <td className="text-emerald-300/80">{r.correct}</td>
-            <td className="text-right text-white/60">{r.n}</td>
-            <td className="text-right text-white/80">
-              {r.ev > 0 ? (
-                <>
-                  {fmtUnits(r.ev)} <span className="text-white/35">{fmtDollars(r.ev * unit)}</span>
-                </>
-              ) : (
-                <span className="text-white/30">—</span>
-              )}
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <p className="text-sm leading-relaxed text-white/50">
+      <span className="text-white/80">EV lost</span> is what your mistakes cost on average, compared with playing perfectly. It&apos;s in betting units (u): at ${unit} a
+      unit, 0.1u is {fmtDollars(unit * 0.1)}.
+    </p>
   );
+}
+
+function evTiles(ev: number, decisions: number, unit: number): Tile[] {
+  const none = "Play some hands to see this";
+  return [
+    { label: "EV lost per hand", value: decisions ? fmtUnits(ev / decisions) : "—", note: decisions ? `${fmtDollars((ev / decisions) * unit)} a hand` : none },
+    { label: "EV lost in total", value: decisions ? fmtUnits(ev) : "—", note: decisions ? `${fmtDollars(ev * unit)} over ${decisions.toLocaleString()} hand${decisions === 1 ? "" : "s"}` : none },
+  ];
 }
 
 function Review({ rec, onBack, onDelete }: { rec: SessionRecord; onBack: () => void; onDelete: () => void }) {
   const [sort, setSort] = useState<"order" | "ev">("order");
+  const [open, setOpen] = useState(false);
   const unit = rec.unit ?? 25;
   const mistakes = useMemo(() => {
     const m = (rec.mistakes ?? []).map((x, i) => ({ ...x, i: i + 1 }));
     return sort === "ev" ? [...m].sort((a, b) => (b.evLoss ?? -1) - (a.evLoss ?? -1)) : m;
   }, [rec.mistakes, sort]);
-  const evLost = rec.evLost ?? 0;
+  const decisions = rec.decisions ?? 0;
 
   return (
-    <div className="space-y-8">
-      <div className="flex items-start justify-between gap-4">
+    <div className="space-y-4">
+      <div className="mb-6 flex items-start justify-between gap-4">
         <div>
-          <button onClick={onBack} className="mb-3 flex items-center gap-1 text-xs text-white/40 hover:text-white/80">
-            <ArrowLeft size={14} /> All sessions
-          </button>
+          <BackButton onClick={onBack}>All sessions</BackButton>
           <h2 className="text-2xl font-light">{fmtDate(rec.date)}</h2>
-          <div className="mt-1 text-xs text-white/40">{rec.drills.map((d) => OLD_LABEL[d] ?? d).join(", ")}</div>
+          <div className="mt-1 text-sm text-white/60">{areas(rec)}</div>
         </div>
         <DeleteButton onDelete={onDelete} />
       </div>
 
-      <Kpis
+      <Tiles
         items={[
-          [rec.mode === "bankroll" ? "Result" : "Score", rec.mode === "bankroll" ? fmtMoney(rec.net ?? 0) : rec.score.toLocaleString()],
-          ["Accuracy", `${pct(rec.correct, rec.total)}% (${rec.correct}/${rec.total})`],
-          ["EV lost", rec.mistakes ? `${fmtUnits(evLost)}  (${fmtDollars(evLost * unit)})` : "—"],
-          ["Avg time", rec.avgMs ? `${(rec.avgMs / 1000).toFixed(1)}s` : "—"],
+          { label: "Accuracy", value: `${pct(rec.correct, rec.total)}%`, note: `${rec.correct.toLocaleString()} of ${rec.total.toLocaleString()} right` },
+          { label: rec.mode === "bankroll" ? "Result" : "Score", value: rec.mode === "bankroll" ? fmtMoney(rec.net ?? 0) : rec.score.toLocaleString(), note: rec.avgMs ? `${(rec.avgMs / 1000).toFixed(1)}s per answer` : "points" },
+          ...evTiles(rec.evLost ?? 0, decisions, unit),
         ]}
       />
+      {decisions > 0 && <EvNote unit={unit} />}
 
       {!rec.mistakes ? (
-        <p className="text-sm text-white/40">This session was recorded before detailed reviews were added, so only the totals are available.</p>
+        <p className="text-sm text-white/60">This session was recorded before detailed reviews were added, so only the totals are available.</p>
       ) : (
         <>
-          <div className="grid gap-8 md:grid-cols-2">
-            <div>
-              <div className={label}>Errors by type</div>
-              <ErrorTypes mistakes={rec.mistakes} />
-            </div>
-            {rec.byCat && (
-              <div>
-                <div className={label}>Accuracy by area</div>
-                <CategoryAccuracy byCat={rec.byCat} />
-              </div>
-            )}
-          </div>
-
-          <div>
-            <div className="mb-2 flex items-center justify-between">
-              <div className={label + " mb-0"}>Mistakes ({mistakes.length})</div>
-              <Segmented
-                value={sort}
-                onChange={setSort}
-                options={[
-                  { value: "order", label: "In order" },
-                  { value: "ev", label: "Most costly" },
-                ]}
-              />
-            </div>
+          <Panel
+            title={mistakes.length ? `Mistakes (${mistakes.length})` : "Mistakes"}
+            action={
+              mistakes.length > 1 && (
+                <Segmented
+                  value={sort}
+                  onChange={setSort}
+                  options={[
+                    { value: "order", label: "In order" },
+                    { value: "ev", label: "Most costly" },
+                  ]}
+                />
+              )
+            }
+          >
             {mistakes.length === 0 ? (
-              <p className="text-sm text-emerald-300/80">Clean session — no mistakes.</p>
+              <p className="flex items-center gap-2 text-sm text-white/80">
+                <Check size="1rem" strokeWidth={3} className="text-emerald-300" /> A clean session, no mistakes.
+              </p>
             ) : (
-              <table className="w-full text-left text-xs tabular-nums">
-                <thead className="text-white/35">
-                  <tr>
-                    <th className="w-8 py-1 font-normal">#</th>
-                    <th className="font-normal">Spot</th>
-                    <th className="font-normal">TC</th>
-                    <th className="font-normal">You</th>
-                    <th className="font-normal">Correct</th>
-                    <th className="font-normal">Type</th>
-                    <th className="text-right font-normal">EV lost</th>
-                    <th className="text-right font-normal">Time</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {mistakes.map((m) => (
-                    <tr key={m.i} className="border-t border-white/5 align-top" title={m.explain}>
-                      <td className="py-1.5 text-white/30">{m.i}</td>
-                      <td className="text-white/85">
+              <ul className="divide-y divide-white/10">
+                {mistakes.slice(0, open ? undefined : SHORT * 2).map((m) => (
+                  <li key={m.i} className="flex items-start justify-between gap-4 py-3 first:pt-0" title={m.explain}>
+                    <div className="min-w-0">
+                      <div className="text-base">
                         {m.situation}
-                        {m.note && <div className="text-[10px] text-white/35">{m.note}</div>}
-                      </td>
-                      <td className="text-white/50">{m.tc !== undefined ? fmtSigned(m.tc) : "—"}</td>
-                      <td className="text-rose-300/80">{m.given}</td>
-                      <td className="text-emerald-300/80">{m.correct}</td>
-                      <td className="text-white/45">{errorType(m)}</td>
-                      <td className="text-right text-white/80">
-                        {m.evLoss !== undefined ? (
-                          <>
-                            {fmtUnits(m.evLoss)}
-                            <div className="text-[10px] text-white/35">{fmtDollars(m.evLoss * unit)}</div>
-                          </>
-                        ) : (
-                          <span className="text-white/30">—</span>
-                        )}
-                      </td>
-                      <td className="text-right text-white/40">{(m.ms / 1000).toFixed(1)}s</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                        {m.tc !== undefined && !m.situation.includes("TC") && <span className="ml-2 text-sm text-white/50">at TC {fmtSigned(m.tc)}</span>}
+                      </div>
+                      <Answers given={m.given} correct={m.correct} />
+                    </div>
+                    <div className="shrink-0 text-right">
+                      {m.evLoss !== undefined && m.evLoss > 0 && <div className="text-base tabular-nums">{fmtUnits(m.evLoss)}</div>}
+                      <div className="mt-1 text-sm text-white/50">{m.note ?? errorType(m)}</div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
             )}
-            <p className="mt-3 text-[11px] leading-relaxed text-white/30">
-              EV lost is per unit bet, valued at ${unit}/unit: the expected cost of your play versus the correct one at that count (infinite-deck model).
-              Bets use ≈0.5% edge per true count, and only under-betting an edge counts as lost EV. Count mistakes show how far off you were instead.
-            </p>
+            {mistakes.length > SHORT * 2 && <ShowAll total={mistakes.length} open={open} onToggle={() => setOpen(!open)} />}
+          </Panel>
+          <div className="grid items-start gap-4 @2xl:grid-cols-2">
+            {rec.byCat && <Accuracy byCat={rec.byCat} />}
+            {mistakes.length > 0 && <MistakeTypes mistakes={rec.mistakes} />}
           </div>
         </>
       )}
     </div>
+  );
+}
+
+function Sessions({ history, onSelect, onDelete }: { history: SessionRecord[]; onSelect: (date: number) => void; onDelete: (date: number) => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Panel title="Sessions" hint="Open one to go through its mistakes">
+      <ul className="divide-y divide-white/10">
+        {history.slice(0, open ? undefined : SHORT).map((h) => (
+          <li key={h.date} className="flex items-center gap-1">
+            <button onClick={() => onSelect(h.date)} className="group -ml-2 flex min-w-0 flex-1 items-center gap-4 rounded-lg px-2 py-3 text-left hover:bg-white/5">
+              <span className="min-w-0 flex-1">
+                <span className="block text-base">{fmtDate(h.date)}</span>
+                <span className="mt-0.5 block truncate text-sm text-white/50">{areas(h)}</span>
+              </span>
+              <span className="shrink-0 text-right">
+                <span className="block text-base tabular-nums">{pct(h.correct, h.total)}% right</span>
+                <span className="mt-0.5 block text-sm tabular-nums text-white/50">{result(h)}</span>
+              </span>
+              <ChevronRight size="1rem" className="shrink-0 text-white/35 group-hover:text-white/80" />
+            </button>
+            <DeleteButton compact onDelete={() => onDelete(h.date)} />
+          </li>
+        ))}
+      </ul>
+      <ShowAll total={history.length} open={open} onToggle={() => setOpen(!open)} />
+    </Panel>
   );
 }
 
@@ -323,98 +402,66 @@ export function StatsView({
     return { mistakes, byCat, correct, total, ev, decisions, unit };
   }, [scope]);
 
+  const spots = useMemo(() => groupSpots(agg.mistakes), [agg.mistakes]);
+
   return (
-    <div className="mx-auto w-full max-w-3xl flex-1 overflow-y-auto px-6 py-6">
-      {rec ? (
-        <Review
-          rec={rec}
-          onBack={() => setSelected(undefined)}
-          onDelete={() => {
-            onDelete(rec.date);
-            setSelected(undefined);
-          }}
-        />
-      ) : (
-        <div className="space-y-10">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <button onClick={onBack} className="mb-3 flex items-center gap-1 text-xs text-white/40 hover:text-white/80">
-                <ArrowLeft size={14} /> Home
-              </button>
-              <h2 className="text-2xl font-light">Stats</h2>
-            </div>
-            <Segmented
-              value={range}
-              onChange={(v) => {
-                setRange(v);
-                setSince(Date.now() - 30 * 86_400_000);
-              }}
-              options={[
-                { value: "all", label: "All" },
-                { value: "10", label: "Last 10" },
-                { value: "30d", label: "30 days" },
-              ]}
-            />
-          </div>
-
-          {scope.length === 0 ? (
-            <p className="text-sm text-white/40">No sessions yet. Finish a session and it will show up here.</p>
-          ) : (
-            <>
-              <Kpis
-                items={[
-                  ["Sessions", String(scope.length)],
-                  ["Accuracy", `${pct(agg.correct, agg.total)}% of ${agg.total.toLocaleString()}`],
-                  ["EV lost", `${fmtUnits(agg.ev)}  (${fmtDollars(agg.ev * agg.unit)})`],
-                  ["Per 100 hands", agg.decisions ? fmtUnits((agg.ev / agg.decisions) * 100) : "—"],
-                ]}
-              />
-
-              <div className="grid gap-8 md:grid-cols-2">
-                <div>
-                  <div className={label}>Errors by type</div>
-                  <ErrorTypes mistakes={agg.mistakes} />
-                </div>
-                <div>
-                  <div className={label}>Accuracy by area</div>
-                  <CategoryAccuracy byCat={agg.byCat} />
-                </div>
-              </div>
-
+    <div className="mx-auto w-full max-w-4xl flex-1 px-4 py-6 sm:px-6">
+      <div className="@container">
+        {rec ? (
+          <Review
+            rec={rec}
+            onBack={() => setSelected(undefined)}
+            onDelete={() => {
+              onDelete(rec.date);
+              setSelected(undefined);
+            }}
+          />
+        ) : (
+          <div className="space-y-4">
+            <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
               <div>
-                <div className={label}>Costliest spots</div>
-                <CostliestSpots mistakes={agg.mistakes} unit={agg.unit} />
+                <BackButton onClick={onBack}>Home</BackButton>
+                <h2 className="text-3xl font-light">Stats</h2>
               </div>
-            </>
-          )}
-
-          {history.length > 0 && (
-            <div>
-              <div className={label}>Sessions</div>
-              <div className="divide-y divide-white/5">
-                {history.map((h) => (
-                  <div
-                    key={h.date}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setSelected(h.date)}
-                    onKeyDown={(e) => e.key === "Enter" && setSelected(h.date)}
-                    className="group flex cursor-pointer items-center gap-4 py-2 text-xs tabular-nums hover:bg-white/5"
-                  >
-                    <span className="w-32 pl-1 text-white/70">{fmtDate(h.date)}</span>
-                    <span className="w-20 text-white/85">{h.mode === "bankroll" ? fmtMoney(h.net ?? 0) : `${h.score.toLocaleString()} pts`}</span>
-                    <span className="w-12 text-white/60">{pct(h.correct, h.total)}%</span>
-                    <span className="w-16 text-white/45">{h.evLost !== undefined ? fmtUnits(h.evLost) : "—"}</span>
-                    <span className="flex-1 truncate text-white/35">{h.drills.map((d) => OLD_LABEL[d] ?? d).join(", ")}</span>
-                    <DeleteButton compact onDelete={() => onDelete(h.date)} />
-                    <ChevronRight size={14} className="text-white/20 group-hover:text-white/60" />
-                  </div>
-                ))}
-              </div>
+              {history.length > 0 && (
+                <Segmented
+                  value={range}
+                  onChange={(v) => {
+                    setRange(v);
+                    setSince(Date.now() - 30 * 86_400_000);
+                  }}
+                  options={[
+                    { value: "all", label: "All time" },
+                    { value: "10", label: "Last 10 sessions" },
+                    { value: "30d", label: "30 days" },
+                  ]}
+                />
+              )}
             </div>
-          )}
-        </div>
-      )}
+
+            {scope.length === 0 ? (
+              <p className="text-base text-white/60">{history.length ? "No sessions in the last 30 days." : "No sessions yet. Finish a session and it will show up here."}</p>
+            ) : (
+              <>
+                <Tiles
+                  items={[
+                    { label: "Accuracy", value: `${pct(agg.correct, agg.total)}%`, note: `${agg.correct.toLocaleString()} of ${agg.total.toLocaleString()} right, in ${scope.length.toLocaleString()} session${scope.length === 1 ? "" : "s"}` },
+                    ...evTiles(agg.ev, agg.decisions, agg.unit),
+                  ]}
+                />
+                {agg.decisions > 0 && <EvNote unit={agg.unit} />}
+                <Spots spots={spots} unit={agg.unit} />
+                <div className="grid items-start gap-4 @2xl:grid-cols-2">
+                  <Accuracy byCat={agg.byCat} />
+                  <MistakeTypes mistakes={agg.mistakes} />
+                </div>
+              </>
+            )}
+
+            {history.length > 0 && <Sessions history={history} onSelect={setSelected} onDelete={onDelete} />}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

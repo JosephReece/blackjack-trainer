@@ -132,7 +132,8 @@ export interface Settings {
   pauseOnMistake: boolean;
   showExplanations: boolean;
   keyHints: boolean;
-  cardSize: "sm" | "md" | "lg";
+  /** size of the whole interface, 1 = normal (cards always size themselves to the window) */
+  uiScale: number;
   fourColor: boolean;
 
   // Sound & animation
@@ -149,7 +150,7 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  v: 5,
+  v: 6,
   sessionType: "training",
   train: { strategy: true, deviations: false, count: false, bet: false },
   exercise: "flash",
@@ -212,7 +213,7 @@ export const DEFAULT_SETTINGS: Settings = {
   pauseOnMistake: true,
   showExplanations: true,
   keyHints: true,
-  cardSize: "sm",
+  uiScale: 1,
   fourColor: false,
 
   sound: true,
@@ -487,11 +488,9 @@ export function loadSettings(): Settings {
       s.otherCards = 0;
       s.v = 4;
     }
-    // Card sizes moved up: the old large is the new small, with two bigger sizes above it.
-    if (s.v < 5) {
-      s.cardSize = "sm";
-      s.v = 5;
-    }
+    // Cards size themselves to the window now, so there's no card size to pick.
+    delete s.cardSize;
+    s.v = DEFAULT_SETTINGS.v;
     // Flashcards, deviations and bet spread drills were folded into training.
     if (!EXERCISES.some((e) => e.id === s.exercise)) s.exercise = DEFAULT_SETTINGS.exercise;
     delete s.betShowRc;

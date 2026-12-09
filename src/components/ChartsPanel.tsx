@@ -72,7 +72,7 @@ function Mini<T extends string | number | boolean>({
 }) {
   return (
     <div className="flex items-center gap-1.5">
-      <span className="text-[11px] text-white/40">{label}</span>
+      <span className="text-[0.6875rem] text-white/40">{label}</span>
       <div className="flex rounded-md bg-white/5 p-0.5" role="radiogroup" aria-label={label}>
         {options.map((o) => (
           <button
@@ -82,7 +82,7 @@ function Mini<T extends string | number | boolean>({
             aria-checked={o.value === value}
             title={o.title}
             onClick={() => onChange(o.value)}
-            className={`rounded px-2 py-0.5 text-[11px] transition-colors ${
+            className={`rounded px-2 py-0.5 text-[0.6875rem] transition-colors ${
               o.value === value ? "bg-white font-medium text-zinc-900" : "text-white/60 hover:text-white"
             }`}
           >
@@ -113,16 +113,16 @@ function Chart({
 }) {
   return (
     <div className="overflow-hidden rounded-lg border-2 border-zinc-800 bg-white text-zinc-950 shadow-lg shadow-black/30">
-      <table className="w-full table-fixed border-collapse text-center text-[13px] font-bold tabular-nums">
+      <table className="w-full table-fixed border-collapse text-center text-[0.8125rem] font-bold tabular-nums">
         <colgroup>
-          <col className="w-16" />
+          <col className="w-12 @lg:w-16" />
         </colgroup>
         <thead>
           <tr>
-            <th rowSpan={2} className={`${GRID} bg-zinc-100 px-1 text-[11px] leading-tight`}>
+            <th rowSpan={2} className={`${GRID} bg-zinc-100 px-1 text-[0.6875rem] leading-tight`}>
               {title}
             </th>
-            <th colSpan={10} className={`${GRID} bg-zinc-100 py-0.5 text-[11px] font-semibold`}>
+            <th colSpan={10} className={`${GRID} bg-zinc-100 py-0.5 text-[0.6875rem] font-semibold`}>
               Dealer upcard
             </th>
           </tr>
@@ -161,7 +161,7 @@ function Chart({
                   >
                     {view !== "ev" && <div className={view === "both" ? "leading-tight" : ""}>{label}</div>}
                     {view !== "strategy" && (
-                      <div className={view === "both" ? "text-[10px] font-semibold leading-tight" : "text-xs"}>{fmtEv(ev)}</div>
+                      <div className={view === "both" ? "text-[0.625rem] font-semibold leading-tight" : "text-[0.625rem] @lg:text-xs"}>{fmtEv(ev)}</div>
                     )}
                   </td>
                 );
@@ -208,13 +208,13 @@ export function ChartsPanel({
   const chartProps = { rules, tc, view, hl };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-6" onMouseDown={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-[min(1.5rem,2vw)]" onMouseDown={onClose}>
       <div className="absolute inset-0 bg-black/60 backdrop-blur-[2px]" />
       <div
-        className="relative flex max-h-full w-full max-w-3xl flex-col rounded-2xl border border-white/10 bg-zinc-950 text-white shadow-2xl"
+        className="@container relative flex max-h-full w-full max-w-3xl flex-col rounded-2xl border border-white/10 bg-zinc-950 text-white shadow-2xl"
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <header className="flex items-center justify-between gap-4 border-b border-white/10 px-5 py-3">
+        <header className="flex items-center justify-between gap-4 border-b border-white/10 px-3 py-3 @lg:px-5">
           <h2 className="text-sm font-medium text-white/90">Strategy charts</h2>
           <div className="flex items-center gap-3">
             <Segmented
@@ -227,13 +227,15 @@ export function ChartsPanel({
               ]}
             />
             <button onClick={onClose} title="Close (Esc)" className="flex h-7 w-7 items-center justify-center rounded-md text-white/50 hover:bg-white/10 hover:text-white">
-              <X size={16} />
+              <X size="1rem" />
             </button>
           </div>
         </header>
 
-        <div className="space-y-3 border-b border-white/10 px-5 py-3">
-          <div className="flex items-center gap-3">
+        <div className="min-h-0 overflow-y-auto">
+        {/* Pinned above the charts when there is height to spare. */}
+        <div className="z-20 space-y-3 border-b border-white/10 bg-zinc-950 px-3 py-3 @lg:px-5 [@media(min-width:40rem)_and_(min-height:40rem)]:sticky [@media(min-width:40rem)_and_(min-height:40rem)]:top-0">
+          <div className="flex flex-col gap-1.5 @lg:flex-row @lg:items-center @lg:gap-3">
             <span className="w-24 shrink-0 text-xs text-white/45">True count</span>
             <div className="flex flex-1 flex-wrap gap-1" role="radiogroup" aria-label="True count">
               {STOPS.map((t, i) => {
@@ -264,11 +266,11 @@ export function ChartsPanel({
               })}
             </div>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-col gap-1.5 @lg:flex-row @lg:items-center @lg:gap-3">
             <span className="w-24 shrink-0 text-xs text-white/45">House rules</span>
             <div className="flex flex-1 flex-wrap items-center gap-1">
               {ruleTags(s).map((t) => (
-                <span key={t} className="rounded-full bg-white/8 px-2.5 py-0.5 text-[11px] text-white/60">
+                <span key={t} className="rounded-full bg-white/8 px-2.5 py-0.5 text-[0.6875rem] text-white/60">
                   {t}
                 </span>
               ))}
@@ -282,13 +284,13 @@ export function ChartsPanel({
                   editRules ? "bg-white text-zinc-900" : "text-white/45 hover:bg-white/10 hover:text-white"
                 }`}
               >
-                <Settings2 size={13} />
+                <Settings2 size="0.8125rem" />
               </button>
             </div>
           </div>
           {editRules && (
           <div className="flex items-start gap-3">
-            <span className="w-24 shrink-0" />
+            <span className="hidden w-24 shrink-0 @lg:block" />
             <div className="flex flex-1 flex-col gap-2 rounded-lg bg-white/[0.03] p-2.5">
               <div className="flex flex-wrap items-center gap-2">
                 <select
@@ -307,7 +309,7 @@ export function ChartsPanel({
                     </option>
                   ))}
                 </select>
-                <span className="text-[11px] text-white/40">
+                <span className="text-[0.6875rem] text-white/40">
                   House edge ≈ <span className="text-white/75">{fmtEdge(houseEdge(s))}</span>
                 </span>
               </div>
@@ -366,14 +368,14 @@ export function ChartsPanel({
           )}
         </div>
 
-        <div className="overflow-y-auto px-5 py-4">
+        <div className="px-3 py-4 @lg:px-5">
           <div className="space-y-6">
             <Chart title="Hard total" rows={HARD} {...chartProps} />
             <Chart title="Soft total" rows={SOFT} {...chartProps} />
             <Chart title="Pairs" rows={PAIRS} {...chartProps} />
             <div className="overflow-hidden rounded-lg border-2 border-zinc-800 bg-white text-zinc-950 shadow-lg shadow-black/30">
-              <div className="border-b border-zinc-700 bg-zinc-100 px-3 py-1 text-center text-[11px] font-semibold">Key</div>
-              <div className="grid grid-cols-2 gap-x-6 gap-y-2.5 p-4 sm:grid-cols-3">
+              <div className="border-b border-zinc-700 bg-zinc-100 px-3 py-1 text-center text-[0.6875rem] font-semibold">Key</div>
+              <div className="grid grid-cols-2 gap-x-3 gap-y-2.5 p-3 @lg:grid-cols-3 @lg:gap-x-6 @lg:p-4">
                 {view !== "ev" &&
                   LEGEND.filter(([c]) => s.surrender || !c.startsWith("R")).map(([c, t, l]) => (
                     <div key={c} className="flex items-center gap-2.5 text-sm">
@@ -417,6 +419,7 @@ export function ChartsPanel({
               hover a cell for every option&apos;s EV. Splits are worked out as one split.
             </p>
           </div>
+        </div>
         </div>
       </div>
     </div>

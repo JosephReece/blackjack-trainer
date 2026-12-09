@@ -137,7 +137,9 @@ export function errorType(m: MistakeRecord): ErrorType {
   return "Hit / stand";
 }
 
+/** EV in betting units to 2 significant figures, e.g. 0.012u, 1.4u, 23u. */
 export function fmtUnits(u: number) {
-  return `${u.toFixed(u < 0.1 ? 3 : 2)}u`;
+  if (Math.abs(u) < 0.00005) return "0u";
+  return `${Math.abs(u) < 99.5 ? u.toPrecision(2) : Number(u.toPrecision(2)).toLocaleString()}u`;
 }
 
