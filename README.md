@@ -28,7 +28,7 @@ Deal targeted hands (every round is a decision) or naturally from the shoe, and 
 - Session history, a stats page and per-session reviews that value each mistake in EV lost
 - Fits any window, from a phone to a large monitor: cards size themselves to the space, with a UI scale setting for everything
 - A paper look throughout: cut-out cards, a notepad of options, charts that unfold like a leaflet and a receipt at the end. Textures, animations ([GSAP](https://gsap.com)) and sounds are all made in code, and the animations and sounds can be turned down or off
-- Card styles, card backs and table paper colours
+- Card styles, card backs, table paper and strategy chart colours
 
 Settings and history are stored locally: in the app's storage on desktop, or in the browser's local storage on the web version (per browser, so they don't sync between devices).
 

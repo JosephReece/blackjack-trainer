@@ -29,10 +29,62 @@ const all = (root: ParentNode, sel: string) => [...root.querySelectorAll<HTMLEle
 /** Anything that hides the screen must finish on time, even if the browser is barely drawing frames. */
 const finishWithin = (t: gsap.core.Animation, ms: number) => void setTimeout(() => t.parent && t.progress() < 1 && t.progress(1), ms);
 
-/** Deal the cards marked data-anim, each at its own data-delay. */
-export function dealCards(root: HTMLElement, holdMs = 0) {
+interface Spot {
+  key: string;
+  id?: string;
+  x: number;
+  y: number;
+  width: number;
+  opacity: number;
+}
+const findSpots = () =>
+  all(document, "[data-spot]").map((el) => {
+    const r = el.getBoundingClientRect();
+    return { el, key: el.dataset.spot!, id: el.dataset.id, x: r.left + r.width / 2, y: r.top + r.height / 2, width: el.offsetWidth, opacity: Number(getComputedStyle(el).opacity) };
+  });
+
+let spots: Spot[] = [];
+/** Note where everything on the table is, just before it changes. */
+export function noteSpots() {
+  spots = pace() ? findSpots().map(({ key, id, x, y, width, opacity }) => ({ key, id, x, y, width, opacity })) : [];
+}
+
+/**
+ * Slide whatever was already on the table from where it was to its new place, to make room for the cards arriving.
+ * Uses the browser's own animations on `translate` and `scale`, which leaves `transform` free for cards being turned over.
+ */
+function makeRoom(k: number) {
+  all(document, "[data-spot]").forEach((el) => el.getAnimations().forEach((a) => a.id === "room" && a.cancel()));
+  const before = [...spots];
+  const take = (test: (b: Spot) => boolean) => {
+    const i = before.findIndex(test);
+    return i < 0 ? undefined : before.splice(i, 1)[0];
+  };
+  const now = findSpots().filter((n) => n.el.dataset.anim !== "deal");
+  const same = new Map(now.map((n) => [n, take((b) => b.key === n.key && (b.id === n.id || n.el.dataset.anim === "flip"))]));
+  for (const n of now) {
+    // A split card has moved to another hand.
+    const b = same.get(n) ?? (n.id ? take((x) => x.id === n.id) : undefined);
+    const timing = { id: "room", duration: 380 * k, easing: "cubic-bezier(0.25, 0.75, 0.25, 1)" };
+    if (n.key.startsWith("fade")) {
+      const from = b?.opacity ?? 1;
+      if (from !== n.opacity) n.el.animate({ opacity: [from, n.opacity] }, timing);
+      continue;
+    }
+    if (!b?.width || !n.width) continue;
+    const [dx, dy, size] = [b.x - n.x, b.y - n.y, n.id === undefined ? 1 : b.width / n.width];
+    if (Math.abs(dx) + Math.abs(dy) < 1 && Math.abs(size - 1) < 0.01) continue;
+    // GSAP folds `translate` into its own transform the first time it meets an element, so let it do that now.
+    gsap.getProperty(n.el, "x");
+    n.el.animate({ translate: [`${dx}px ${dy}px`, "0px 0px"], scale: [size, 1] }, timing);
+  }
+}
+
+/** Deal the cards marked data-anim, each at its own data-delay. `going`: the hand was already on the table. */
+export function dealCards(root: HTMLElement, holdMs = 0, going = false) {
   const k = pace();
   if (!k) return;
+  if (going) makeRoom(k);
   const ctx = gsap.context(() => {
     for (const el of all(root, "[data-anim]")) {
       const delay = (Number(el.dataset.delay ?? 0) + holdMs) / 1000;

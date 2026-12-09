@@ -1,28 +1,62 @@
 import type React from "react";
 
+export type PlayColors = "classic" | "gold" | "vegas" | "pink";
+
+type PlaySheet = { H: string; S: string; D: string; Ds?: string; P: string; R: string };
+
 /**
- * Colours for each play, following the classic printed strategy card:
- * hit green, stand red, double yellow, split blue, surrender orange.
+ * Colours for each play, after well-known printed strategy charts. `text` is for letters that aren't plain ink, and
+ * `ring` marks a deviation where the usual purple wouldn't show up.
  */
+export const PLAY_COLORS: Record<PlayColors, { label: string; sheet: PlaySheet; text?: Partial<PlaySheet>; ring?: string }> = {
+  classic: {
+    label: "Classic",
+    sheet: { H: "var(--color-cut-green)", S: "var(--color-cut-red)", D: "var(--color-cut-yellow)", P: "var(--color-cut-blue)", R: "var(--color-cut-orange)" },
+  },
+  // Its chart has doubles, splits and surrenders all in one green; here they share a chart, so each gets its own shade.
+  gold: {
+    label: "Gold & green",
+    sheet: { H: "#fdfcf8", S: "#efc518", D: "#18b474", P: "#3fb9b2", R: "#0d6f48" },
+    text: { R: "#ffffff" },
+  },
+  vegas: {
+    label: "Vegas",
+    sheet: { H: "#ccffcc", S: "#ffcccc", D: "#2fea2f", Ds: "#a3a36c", P: "#2ff2f2", R: "#ffff33" },
+  },
+  pink: {
+    label: "Pink & blue",
+    sheet: { H: "#e7e7e7", S: "#f953ea", D: "#fff18d", P: "#a9cbff", R: "#0a2fcb" },
+    text: { H: "#0a2fcb", S: "#ffffff", D: "#0a2fcb", P: "#0a2fcb", R: "#ffffff" },
+    ring: "#00913f",
+  },
+};
+
+/** Sets the colours used by everything in PLAY_COLOR and actionSheet. */
+export function playVars(c: PlayColors) {
+  const { sheet, text, ring } = PLAY_COLORS[c];
+  const vars: Record<string, string> = { "--play-ring": ring ?? "#c026d3" };
+  for (const a of ["H", "S", "D", "P", "R"] as const) {
+    vars[`--play-${a}`] = sheet[a];
+    vars[`--play-${a}-text`] = text?.[a] ?? "var(--color-ink)";
+  }
+  vars["--play-Ds"] = sheet.Ds ?? sheet.D;
+  return vars as React.CSSProperties;
+}
+
+const SURRENDER = "bg-(--play-R) text-(--play-R-text)";
 export const PLAY_COLOR: Record<string, string> = {
-  H: "bg-cut-green text-ink",
-  S: "bg-cut-red text-ink",
-  D: "bg-cut-yellow text-ink",
-  Ds: "bg-cut-yellow text-ink",
-  P: "bg-cut-blue text-ink",
-  R: "bg-cut-orange text-ink",
-  Rs: "bg-cut-orange text-ink",
-  Rp: "bg-cut-orange text-ink",
+  H: "bg-(--play-H) text-(--play-H-text)",
+  S: "bg-(--play-S) text-(--play-S-text)",
+  D: "bg-(--play-D) text-(--play-D-text)",
+  Ds: "bg-(--play-Ds) text-(--play-D-text)",
+  P: "bg-(--play-P) text-(--play-P-text)",
+  R: SURRENDER,
+  Rs: SURRENDER,
+  Rp: SURRENDER,
 };
 
 /** The sheet each play button is cut from, matching the chart. */
-export const ACTION_SHEET: Record<string, string> = {
-  H: "var(--color-cut-green)",
-  S: "var(--color-cut-red)",
-  D: "var(--color-cut-yellow)",
-  P: "var(--color-cut-blue)",
-  R: "var(--color-cut-orange)",
-};
+export const actionSheet = (a: string) => ({ sheet: `var(--play-${a})`, ink: `var(--play-${a}-text)` });
 
 /** Green for gains, red for losses, stronger as the value grows. */
 export function evBackground(ev: number) {

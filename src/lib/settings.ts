@@ -1,7 +1,7 @@
 import type { Rounding, SystemId } from "./counting";
 import type { MistakeRecord } from "./review";
 import type { BjPays, DoubleOn, Rules } from "./strategy";
-import type { BackPattern, CardBack, CardFace, Felt } from "./palette";
+import type { BackPattern, CardBack, CardFace, Felt, PlayColors } from "./palette";
 
 export type HandType = "hard" | "soft" | "pairs";
 
@@ -148,6 +148,8 @@ export interface Settings {
   cardBack: CardBack;
   backPattern: BackPattern;
   cardFace: CardFace;
+  /** colours of the strategy charts and play buttons */
+  playColors: PlayColors;
   zenHud: boolean;
 }
 
@@ -227,6 +229,7 @@ export const DEFAULT_SETTINGS: Settings = {
   cardBack: "red",
   backPattern: "stripes",
   cardFace: "classic",
+  playColors: "classic",
   zenHud: false,
 };
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { ReactNode, RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Component, ReactNode, RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Answer, Category, DuelQ, DuelSpot, Engine, InsuranceQ, NumberQ, Outcome, PlayQ, PlaySteps, Question, checkAnswer, fmtDecks, fmtEv, fmtSigned } from "@/lib/engine";
 import { SoundName, sfx } from "@/lib/sound";
@@ -43,8 +43,8 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { confetti, dealCards, flashCards, flipPage, pace, popUpHome, printReceipt, setMotion, stampDown, sweepCards, tossSheet, turnPage, turning } from "@/lib/motion";
-import { ACTION_SHEET, feltVars } from "@/lib/palette";
+import { confetti, dealCards, flashCards, flipPage, noteSpots, pace, popUpHome, printReceipt, setMotion, stampDown, sweepCards, tossSheet, turnPage, turning } from "@/lib/motion";
+import { actionSheet, feltVars, playVars } from "@/lib/palette";
 import { installPaper } from "@/lib/paper";
 import { MistakeRecord, assessMistake, fmtUnits } from "@/lib/review";
 import { StatsView } from "./StatsView";
@@ -659,7 +659,7 @@ export default function Trainer() {
     <main
       // Home and a session fill the window exactly; every other screen can scroll.
       className={`safe-area relative flex flex-col bg-felt text-ink ${status === "home" || status === "running" || status === "paused" ? "h-dvh overflow-hidden" : "min-h-dvh"}`}
-      style={{ ...feltVars(s.felt)} as React.CSSProperties}
+      style={{ ...feltVars(s.felt), ...playVars(s.playColors) } as React.CSSProperties}
     >
       <TableFrame key={status === "running" || status === "paused" ? "table" : "desk"} deep={status === "home"} />
       <PageTurn />
@@ -724,6 +724,7 @@ export default function Trainer() {
                 <div className="mt-2 hidden text-sm pointer-coarse:block">Tap to resume</div>
               </button>
             ) : (
+              <TableWatch beat={`${q.id}:${phase === "feedback" && !!feedback?.outcome}`}>
               <QuestionView
                 key={q.id}
                 q={q}
@@ -747,6 +748,7 @@ export default function Trainer() {
                 }}
                 wagerUnits={s.sessionType === "training" && s.train.bet ? stats.units : undefined}
               />
+              </TableWatch>
             )}
 
             <div className="flex min-h-[5.25rem] max-w-xl flex-col items-center text-center">
@@ -758,11 +760,7 @@ export default function Trainer() {
                   <span data-stamp className={`stamped -rotate-3 rounded border-[0.16rem] border-current px-2.5 py-0.5 text-2xl leading-tight ${feedback.ok ? "text-pos" : "text-neg"}`}>
                     {feedback.ok ? (bankroll ? "Correct" : `+${feedback.points}`) : correctLabel(q)}
                   </span>
-                  {feedback.timeout ? (
-                    <span className="text-lg font-semibold">Time&apos;s up</span>
-                  ) : (
-                    !feedback.ok && s.sessionType === "training" && <span className="text-lg font-semibold">{q.kind === "bet" ? "Incorrect bet" : q.kind === "play" || q.kind === "insurance" ? "Incorrect option" : "Incorrect count"}</span>
-                  )}
+                  {feedback.timeout && <span className="text-lg font-semibold">Time&apos;s up</span>}
                   {bankroll && feedback.money !== undefined && (feedback.money !== 0 || feedback.outcome) && (
                     <span className={`font-pencil text-2xl leading-none ${feedback.money > 0 ? "text-pos" : feedback.money < 0 ? "text-neg" : ""}`}>{fmtMoney(feedback.money, true)}</span>
                   )}
@@ -832,6 +830,7 @@ export default function Trainer() {
       {showCharts && (
         <ChartsPanel
           s={s}
+          onColors={(playColors) => setSettings({ ...s, playColors })}
           q={status === "running" || status === "paused" ? q : null}
           onClose={() => {
             setShowCharts(false);
@@ -1033,6 +1032,7 @@ function ActionButton({
   hint,
   onClick,
   sheet,
+  ink,
 }: {
   label: string;
   k?: string;
@@ -1040,20 +1040,25 @@ function ActionButton({
   onClick: () => void;
   /** colour of the paper it's cut from */
   sheet?: string;
+  /** and of the writing on it */
+  ink?: string;
 }) {
   return (
     <button
+      data-spot={label}
       onClick={onClick}
-      style={sheet ? ({ "--sheet": sheet } as React.CSSProperties) : undefined}
+      style={{ "--sheet": sheet, color: ink } as React.CSSProperties}
       className="paper paper-button construction flex min-w-fit max-w-36 flex-1 flex-col items-center justify-center whitespace-nowrap px-2 py-1.5 font-cut text-xl leading-tight even:edge-3 @md/stage:px-3 @md/stage:py-2 @md/stage:text-2xl short:px-2 short:py-1 short:text-xl pointer-coarse:min-h-14"
     >
       <span>{label}</span>
       {hint && k && (
-        <kbd className="mt-0.5 border border-ink/50 px-1.5 font-sans text-[0.625rem] leading-tight pointer-coarse:hidden">{k}</kbd>
+        <kbd className="mt-0.5 border border-current/50 px-1.5 font-sans text-[0.625rem] leading-tight pointer-coarse:hidden">{k}</kbd>
       )}
     </button>
   );
 }
+
+const cardId = (c: Card) => c.rank + c.suit;
 
 type Tray = NonNullable<NumberQ["tray"]>;
 
@@ -1120,6 +1125,18 @@ function dealTimeline(q: PlayQ | InsuranceQ, outcome: Outcome | undefined, full:
 /** Remembers which deal was last voiced, so a re-render never repeats the sounds. */
 let lastDealSounds = "";
 
+/** Notes where the cards are just before each change to the table, which only a class component can do. */
+class TableWatch extends Component<{ beat: string; children: ReactNode }> {
+  getSnapshotBeforeUpdate(prev: { beat: string }) {
+    if (prev.beat !== this.props.beat) noteSpots();
+    return null;
+  }
+  componentDidUpdate() {}
+  render() {
+    return this.props.children;
+  }
+}
+
 function QuestionView({
   q,
   s,
@@ -1174,7 +1191,7 @@ function QuestionView({
   const table = useRef<HTMLDivElement>(null);
   const settled = !!outcome;
   useLayoutEffect(
-    () => (table.current ? dealCards(table.current, holdMs()) : undefined),
+    () => (table.current ? dealCards(table.current, holdMs(), settled || (q.kind === "play" && !!q.step)) : undefined),
     // Once when the hand appears and once when it's played out; re-renders in between mustn't replay it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [q.id, settled],
@@ -1216,6 +1233,7 @@ function QuestionView({
     const hands = outcome ? outcome.hands.map((h) => h.cards) : q.kind === "play" && q.step ? q.step.hands : [q.hand];
     const active = !outcome && q.kind === "play" && q.step && hands.length > 1 ? q.step.active : null;
     const cols = Math.min(hands.length, 2);
+    const hole = `hole${cardId(q.dealer)}`;
     const vars = {
       "--hands": hands.length,
       "--cols": cols,
@@ -1229,23 +1247,23 @@ function QuestionView({
           <div className="flex flex-col items-center gap-1.5">
             <CardRow n={outcome ? outcome.dealer.length : 2}>
               {outcome ? (
-                outcome.dealer.map((c, i) => <PlayingCard key={i} card={c} fourColor={fc} anim={tl.dealer[i]} />)
+                outcome.dealer.map((c, i) => <PlayingCard key={i} card={c} fourColor={fc} anim={tl.dealer[i]} spot={`d${i}`} seed={i === 1 ? hole : cardId(c)} />)
               ) : (
                 <>
-                  <PlayingCard card={q.dealer} fourColor={fc} anim={tl.dealer[0]} />
-                  <PlayingCard anim={tl.dealer[1]} />
+                  <PlayingCard card={q.dealer} fourColor={fc} anim={tl.dealer[0]} spot="d0" seed={cardId(q.dealer)} />
+                  <PlayingCard anim={tl.dealer[1]} spot="d1" seed={hole} />
                 </>
               )}
             </CardRow>
             <div className="flex h-5 items-center text-xs">{outcome && <span className="paper px-2 leading-5">Dealer {handValueLabel(outcome.dealer)}</span>}</div>
           </div>
-          <div className={`flex min-h-8 w-full items-center justify-center short:min-h-6 ${tray ? "" : "short:hidden"}`}>
+          <div data-spot="tray" className={`flex min-h-8 w-full items-center justify-center short:min-h-6 ${tray ? "" : "short:hidden"}`}>
             {q.showTc && q.tc !== undefined ? <TcBadge tc={q.tc} /> : tray}
           </div>
           {q.others.length > 0 && (
             <div className="card-row card-row-small" style={{ "--n": q.others.length } as React.CSSProperties}>
               {q.others.map((c, i) => (
-                <PlayingCard key={i} card={c} size="small" fourColor={fc} anim={tl.others[i]} />
+                <PlayingCard key={i} card={c} size="small" fourColor={fc} anim={tl.others[i]} spot={`o${i}`} seed={cardId(c) + i} />
               ))}
             </div>
           )}
@@ -1253,13 +1271,13 @@ function QuestionView({
             {hands.map((cards, hi) => {
               const result = outcome?.hands[hi];
               return (
-                <div key={hi} className={`flex flex-col items-center gap-1.5 transition-opacity ${active === null || hi === active ? "" : "opacity-40"}`}>
+                <div key={hi} data-spot={`fade${hi}`} className={`flex flex-col items-center gap-1.5 transition-opacity ${active === null || hi === active ? "" : "opacity-40"}`}>
                   <CardRow n={cards.length}>
                     {cards.map((c, i) => (
-                      <PlayingCard key={i} card={c} fourColor={fc} anim={tl.hands[hi]?.[i]} />
+                      <PlayingCard key={i} card={c} fourColor={fc} anim={tl.hands[hi]?.[i]} spot={`h${hi}-${i}`} seed={cardId(c)} />
                     ))}
                   </CardRow>
-                  <div className={`h-5 whitespace-nowrap px-2 text-xs leading-5 ${result || active !== null ? "paper" : ""}`}>
+                  <div data-spot={`label${hi}`} className={`h-5 whitespace-nowrap px-2 text-xs leading-5 ${result || active !== null ? "paper" : ""}`}>
                     {result ? result.note : active === null ? null : hi === active ? `Hand ${hi + 1} of ${hands.length}` : handValueLabel(cards)}
                     {result && s.scoreMode === "bankroll" && wagerUnits !== 0 && (
                       <span className={`ml-2 ${result.result > 0 ? "text-pos" : result.result < 0 ? "text-neg" : "text-ink/75"}`}>
@@ -1278,7 +1296,7 @@ function QuestionView({
           )}
           {wagerUnits !== undefined && (
             // The betting circle in front of the player, as on a real table.
-            <div className="flex flex-col items-center gap-1" title="Your bet on this hand">
+            <div data-spot="bet" className="flex flex-col items-center gap-1" title="Your bet on this hand">
               <div className="cutout low:hidden flex h-[4.75rem] w-[4.75rem] items-end justify-center rounded-full pb-[0.875rem]">
                 {wagerUnits > 0 && <ChipStack chips={chipsFor(wagerUnits, s.unit)} unit={s.unit} size={44} />}
               </div>
@@ -1300,7 +1318,7 @@ function QuestionView({
           {q.kind === "play" ? (
             (["H", "S", "D", "P", "R"] as Action[]).map((a) =>
               q.allowed.includes(a) ? (
-                <ActionButton key={a} label={ACTION_LABEL[a]} k={ACTION_KEYS[a]} hint={s.keyHints} sheet={ACTION_SHEET[a]} onClick={() => onAnswer(a)} />
+                <ActionButton key={a} label={ACTION_LABEL[a]} k={ACTION_KEYS[a]} hint={s.keyHints} {...actionSheet(a)} onClick={() => onAnswer(a)} />
               ) : null,
             )
           ) : (

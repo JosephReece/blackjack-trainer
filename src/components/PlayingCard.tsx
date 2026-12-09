@@ -331,17 +331,24 @@ export function PlayingCard({
   size = "table",
   fourColor,
   anim,
+  spot,
+  seed,
 }: {
   card?: Card;
   size?: CardSize;
   /** overrides the app-wide setting */
   fourColor?: boolean;
   anim?: CardAnim | null;
+  /** its place on the table, so it can slide to a new one */
+  spot?: string;
+  /** keeps a card lying at the same angle from one decision to the next */
+  seed?: string;
 }) {
   const look = useContext(CardLookContext);
   const four = fourColor ?? look.fourColor;
   // Laid down by hand too: never quite straight.
-  const n = [...useId()].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7) >>> 0;
+  const own = useId();
+  const n = [...(seed ?? own)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7) >>> 0;
   const coloured = card && (look.face === "block" || look.face === "muted");
 
   return (
@@ -349,6 +356,8 @@ export function PlayingCard({
       data-card
       data-anim={anim?.kind}
       data-delay={anim?.delay}
+      data-spot={spot}
+      data-id={spot && (card ? card.rank + card.suit : "")}
       className={`${WIDTH[size]} relative aspect-[5/7] shrink-0 select-none overflow-hidden`}
       style={{
         containerType: "inline-size",

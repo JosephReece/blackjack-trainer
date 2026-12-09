@@ -10,6 +10,7 @@ import { sfx } from "@/lib/sound";
 import { SYSTEMS, SystemId, ROUNDING_LABEL, Rounding } from "@/lib/counting";
 import { BET_PRESETS, DEFAULT_SETTINGS, EXERCISES, HAND_TYPES, Settings, TRAIN_ASPECTS, fmtEdge, houseEdge, matchBetPreset } from "@/lib/settings";
 import { Chip, Row, Section, Segmented, Stepper, Toggle } from "./controls";
+import { PlayColorPicker } from "./PlayColors";
 import { RuleRows } from "./RuleRows";
 
 const TC_LABELS = ["≤1", "2", "3", "4", "5", "6+"];
@@ -463,6 +464,10 @@ export function SettingsPanel({
                   </button>
                 ))}
               </div>
+            </div>
+            <div>
+              <div className="mb-1 text-sm text-ink">Strategy colours</div>
+              <PlayColorPicker value={s.playColors} onChange={(v) => set("playColors", v)} />
             </div>
             <Row label="Four-colour deck" hint="Blue diamonds, green clubs">
               <Toggle value={s.fourColor} onChange={(v) => set("fourColor", v)} />

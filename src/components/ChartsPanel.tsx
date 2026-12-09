@@ -8,12 +8,13 @@ import { Card, isPair, upValue } from "@/lib/cards";
 import type { Question } from "@/lib/engine";
 import { fmtEv } from "@/lib/ev";
 import { evCode, evsFor, rowKeyFor } from "@/lib/evDeviations";
-import { PLAY_COLOR, evBackground } from "@/lib/palette";
+import { PLAY_COLOR, PlayColors, evBackground } from "@/lib/palette";
 import { PRESETS, fmtEdge, houseEdge, matchPreset, ruleTags, rulesOf } from "@/lib/settings";
 import type { RuleFields, Settings } from "@/lib/settings";
 import { sfx } from "@/lib/sound";
 import { ACTION_LABEL, Action, Code, Rules } from "@/lib/strategy";
 import { CountSlider } from "./CountSlider";
+import { PlayColorPicker } from "./PlayColors";
 import { RuleRows } from "./RuleRows";
 import { Chip, Segmented } from "./controls";
 
@@ -26,8 +27,7 @@ const COUNTS = Array.from({ length: TC_MAX - TC_MIN + 1 }, (_, i) => TC_MIN + i)
 
 type View = "strategy" | "ev" | "both";
 
-const CODE_STYLE = PLAY_COLOR;
-const DEV_RING = "shadow-[inset_0_0_0_3px_#c026d3]";
+const DEV_RING = "shadow-[inset_0_0_0_3px_var(--play-ring)]";
 const CURRENT = "shadow-[inset_0_0_0_3px_#18181b]";
 const GRID = "border border-ink";
 
@@ -122,7 +122,6 @@ function Chart({
                 const all = evsFor(r.hand, u, rules, tc ?? 0);
                 const ev = all[lead(code)] ?? 0;
                 const label = CODE_TEXT[code];
-                const styleKey = code;
                 const on = hl?.row === r.key && hl.up === u;
                 const tip = (Object.keys(all) as Action[])
                   .filter((a) => a !== "P" || isPair(r.hand))
@@ -133,7 +132,7 @@ function Chart({
                     key={u}
                     title={`${r.label} vs ${upName(u)}${isDev ? " (deviation)" : ""}\n${tip}`}
                     style={view === "ev" ? evBackground(ev) : undefined}
-                    className={`${GRID} py-1 ${view === "ev" ? "text-ink" : CODE_STYLE[styleKey]} ${on ? CURRENT : isDev ? DEV_RING : ""}`}
+                    className={`${GRID} py-1 ${view === "ev" ? "text-ink" : PLAY_COLOR[code]} ${on ? CURRENT : isDev ? DEV_RING : ""}`}
                   >
                     {view !== "ev" && <div className={view === "both" ? "leading-tight" : ""}>{label}</div>}
                     {view !== "strategy" && (
@@ -160,9 +159,11 @@ function initialTc(q: Question | null): number | null {
 export function ChartsPanel({
   s: table,
   q,
+  onColors,
   onClose,
 }: {
   s: Settings;
+  onColors: (v: PlayColors) => void;
   q: Question | null;
   onClose: () => void;
 }) {
@@ -294,7 +295,7 @@ export function ChartsPanel({
                 {view !== "ev" &&
                   LEGEND.filter(([c]) => s.surrender || !c.startsWith("R")).map(([c, t, l]) => (
                     <div key={c} className="flex items-center gap-2.5 text-sm">
-                      <span className={`inline-flex h-7 w-10 shrink-0 items-center justify-center border border-ink font-bold ${CODE_STYLE[c]}`}>{t}</span>
+                      <span className={`inline-flex h-7 w-10 shrink-0 items-center justify-center border border-ink font-bold ${PLAY_COLOR[c]}`}>{t}</span>
                       <span className="font-medium">{l}</span>
                     </div>
                   ))}
@@ -325,6 +326,11 @@ export function ChartsPanel({
                   </div>
                 )}
               </div>
+              {view !== "ev" && (
+                <div className="border-t border-ink px-3 py-2 @lg:px-4">
+                  <PlayColorPicker value={table.playColors} onChange={onColors} />
+                </div>
+              )}
             </div>
           </div>
         </div>
