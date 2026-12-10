@@ -31,6 +31,7 @@ Deal targeted hands (every round is a decision) or naturally from the shoe, and 
 - A paper look throughout: cut-out cards, a notepad of options, charts that unfold like a leaflet and a receipt at the end. Textures, animations ([GSAP](https://gsap.com)) and sound effects are all made in code, and can be turned down or off
 - Background music, one song for the menus and one for a session, with its own switch and volume
 - Card styles, card backs, table paper and strategy chart colours
+- The desktop app says when there's a newer version to download. It asks GitHub once each time it opens, which is the only time it goes online by itself, and can be turned off under Settings > Updates
 
 Settings and history are stored locally: in the app's storage on desktop, or in the browser's local storage on the web version (per browser, so they don't sync between devices).
 
@@ -124,8 +125,15 @@ Both songs are by Kevin MacLeod, and are used with silence trimmed, volume adjus
 - "[Lobby Time](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1600054)" Kevin MacLeod (incompetech.com), licensed under [Creative Commons: By Attribution 4.0](https://creativecommons.org/licenses/by/4.0/)
 - "[Cool Vibes](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100863)" Kevin MacLeod (incompetech.com), licensed under [Creative Commons: By Attribution 4.0](https://creativecommons.org/licenses/by/4.0/)
 
-The fonts are [Besley](https://fontsource.org/fonts/besley), [Londrina Solid](https://fontsource.org/fonts/londrina-solid) and [Gaegu](https://fontsource.org/fonts/gaegu), under the SIL Open Font License 1.1. The app lists all of this under Settings > Credits.
+The fonts are [Besley](https://fontsource.org/fonts/besley), [Londrina Solid](https://fontsource.org/fonts/londrina-solid) and [Gaegu](https://fontsource.org/fonts/gaegu), under the SIL Open Font License 1.1.
+
+The doodles in the notebook have been recoloured to match the pencil:
+
+- The playing card, shark fin and lucky cat are from the Freehand set by [Streamline](https://streamlinehq.com), licensed under [Creative Commons: By Attribution 4.0](https://creativecommons.org/licenses/by/4.0/)
+- The coins and coffee are from [Doodle Icons](https://khushmeen.com/icons.html) by Khushmeen Sidhu, under [CC0](https://creativecommons.org/publicdomain/zero/1.0/), with their lines thinned
+
+The app lists all of this under Settings > Credits.
 
 ## Licence
 
-The code is [MIT](LICENSE). The music in `src/music` and the fonts keep their own licences, above.
+The code is [MIT](LICENSE). The music in `src/music`, the doodles in `src/components/Sketches.tsx` and the fonts keep their own licences, above.

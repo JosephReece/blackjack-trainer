@@ -161,6 +161,9 @@ export interface Settings {
   playColors: PlayColors;
   zenHud: boolean;
 
+  /** say when there's a newer version to download (desktop only) */
+  updates: boolean;
+
   // Developer tools
   /** graphs of how smoothly the app is drawing */
   frameGraph: boolean;
@@ -249,6 +252,8 @@ export const DEFAULT_SETTINGS: Settings = {
   cardFace: "classic",
   playColors: "classic",
   zenHud: false,
+
+  updates: true,
 
   frameGraph: false,
 };

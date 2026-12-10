@@ -1,6 +1,7 @@
 "use client";
 
 import { useLayoutEffect, useRef, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import { PencilRing } from "./paper";
 import { TORN_EDGE } from "@/lib/paper";
 import { slideSheet } from "@/lib/motion";
@@ -478,6 +479,14 @@ export function SettingsPanel({
               <Toggle value={s.fourColor} onChange={(v) => set("fourColor", v)} />
             </Row>
           </Section>
+
+          {isTauri() && (
+            <Section title="Updates">
+              <Row label="Tell me about new versions" hint="Checks GitHub when the app opens">
+                <Toggle value={s.updates} onChange={(v) => set("updates", v)} />
+              </Row>
+            </Section>
+          )}
 
           <Section title="Developer tools">
             <Row label="Framerate graphs" hint="A panel you can drag around, showing how smoothly the app is drawing">

@@ -10,6 +10,7 @@ import { sfx } from "@/lib/sound";
 import { Segmented, Stepper } from "./controls";
 import { PlayingCard } from "./PlayingCard";
 import { cardEdges } from "./paper";
+import { Sketch } from "./Sketches";
 import { LimitRow, OptionGrid, OptionRow, SessionRow, SystemRow } from "./homeRows";
 
 type Set = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
@@ -27,14 +28,16 @@ export function DrillPage({ s, set, setSettings }: { s: Settings; set: Set; setS
         ))}
       </div>
 
-      <div className="relative mt-1">
+      <div className="relative mt-5">
+        {/* Peeping over the top. */}
+        <Sketch of="cat" className="absolute -top-[2.65rem] right-[4.5rem] -z-1 h-[5rem] rotate-12" />
         {[
           ["-left-3 -top-2 -rotate-[38deg]", 0],
           ["-right-3 -top-2 rotate-[38deg]", 1],
         ].map(([place]) => (
           <span key={place} className={`absolute z-10 h-4 w-12 bg-[rgb(214_190_140/0.75)] ${place}`} aria-hidden />
         ))}
-        <div className="paper edge-3 flex min-h-[10rem] flex-col justify-between gap-2 px-3 py-3 @sm:px-4 [--sheet:#fbf6e2]">
+        <div className="paper edge-3 flex min-h-[8.75rem] flex-col gap-2 px-3 py-3 [&>:last-child]:my-auto @sm:px-4 [--sheet:#fbf6e2]">
           <Crib s={s} />
         </div>
       </div>
@@ -105,6 +108,11 @@ export function DrillPage({ s, set, setSettings }: { s: Settings; set: Set; setS
           </>
         )}
       </OptionGrid>
+
+      {/* Whatever is left at the foot of the page, if that's enough for a doodle. It never makes the page longer. */}
+      <div className="relative -mt-6 min-h-0 flex-1 [container-type:size]">
+        <Sketch of="coffee" className="absolute bottom-1 right-[48%] hidden h-[4.75rem] -rotate-12 [@container(min-height:5.75rem)]:block" />
+      </div>
     </>
   );
 }
@@ -181,14 +189,17 @@ const MiniTray = ({ played, className }: { played: number; className: string }) 
 /** What you need to know for the drill, worked out from the options below it. */
 function Crib({ s }: { s: Settings }) {
   const title = (x: string) => <div className="font-cut text-xl leading-none">{x}</div>;
-  const note = (x: ReactNode) => <p className="text-[0.8125rem] leading-snug text-ink/80">{x}</p>;
 
   if (s.exercise === "flash") {
     const sys = SYSTEMS[s.system];
     const start = initialCount(s.system, s.drillDecks);
     return (
       <>
-        {title(`What each card counts in ${sys.name}`)}
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+          {title(`What each card counts in ${sys.name}`)}
+          {/* Unbalanced systems don't start from zero, and nothing else says so. */}
+          {start !== 0 && s.countContinuous && <span className="whitespace-nowrap font-pencil text-xl font-bold leading-none">start at {fmtSigned(start)}</span>}
+        </div>
         <div className="grid grid-cols-10 gap-1">
           {sys.tags.map((_, i) => {
             // Twos first, aces last, the way the count is learned.
@@ -197,18 +208,11 @@ function Crib({ s }: { s: Settings }) {
             return (
               <div key={v} className="flex flex-col items-center gap-1">
                 <span className="flex h-9 w-full max-w-8 items-center justify-center rounded-[0.2rem] border border-ink/25 bg-white font-cut text-lg leading-none">{v === 0 ? "A" : v + 1}</span>
-                <span className={`whitespace-nowrap font-pencil text-xl font-bold leading-none ${t > 0 ? "text-pos" : t < 0 ? "text-neg" : "text-ink/75"}`}>{s.system === "red7" && v === 6 ? "*" : half(t)}</span>
+                <span className={`whitespace-nowrap font-pencil text-base font-bold leading-none @sm:text-xl @sm:leading-none ${t > 0 ? "text-pos" : t < 0 ? "text-neg" : "text-ink/75"}`}>{s.system === "red7" && v === 6 ? <span className="flex flex-col items-center" title="Red 7s are +1, black 7s are 0"><span className="text-neg">+1</span><span className="text-ink">0</span></span> : half(t)}</span>
               </div>
             );
           })}
         </div>
-        {note(
-          <>
-            {s.system === "red7" && "* Red 7s are +1 and black 7s are 0. "}
-            J, Q and K count the same as a 10.
-            {start !== 0 && s.countContinuous && ` Start from ${fmtSigned(start)}.`}
-          </>,
-        )}
       </>
     );
   }
@@ -222,7 +226,7 @@ function Crib({ s }: { s: Settings }) {
     return (
       <>
         {title("Running count ÷ decks left = true count")}
-        <div className="grid w-fit grid-cols-[auto_auto_auto] items-baseline gap-x-3 gap-y-1 font-pencil text-2xl leading-none">
+        <div className="grid w-fit grid-cols-[auto_auto_auto] items-baseline gap-x-2 gap-y-1 whitespace-nowrap font-pencil text-lg leading-none @sm:gap-x-3 @sm:text-2xl @sm:leading-none">
           {[rc, -rc].map((n) => {
             const exact = n / left;
             return (
@@ -236,7 +240,6 @@ function Crib({ s }: { s: Settings }) {
             );
           })}
         </div>
-        {note({ round: "Go to the nearest whole number.", floor: "Always go down, so negative counts move further from zero.", truncate: "Just drop the decimals, so every count moves towards zero." }[s.rounding])}
       </>
     );
   }
@@ -246,7 +249,7 @@ function Crib({ s }: { s: Settings }) {
     const marks = n === 1 ? [0.75, 0.5, 0.25] : Array.from({ length: n - 1 }, (_, i) => n - 1 - i);
     return (
       <>
-        {title(n === 1 ? "The tray for one deck" : `The tray for a ${n}-deck shoe`)}
+        {title(n === 1 ? "Decks left from a single deck" : `Decks left in a ${n}-deck shoe`)}
         <div className="flex justify-start gap-3 @md:gap-5">
           {marks.map((left) => (
             <div key={left} className="flex flex-col items-center gap-1">
@@ -255,7 +258,6 @@ function Crib({ s }: { s: Settings }) {
             </div>
           ))}
         </div>
-        {note("Decks left to deal. The fuller the tray, the fewer there are.")}
       </>
     );
   }
@@ -289,7 +291,6 @@ function Crib({ s }: { s: Settings }) {
         <Arrow />
         {step("Recall", "+4")}
       </div>
-      {note("It’s soft while an ace can count as 11 without going over 21.")}
     </>
   );
 }

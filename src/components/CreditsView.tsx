@@ -50,13 +50,24 @@ export function CreditsView({ onBack }: { onBack: () => void }) {
           </p>
           <p className="mt-3 text-sm text-ink/75">All three are free to use under the SIL Open Font License.</p>
         </Panel>
+        {/* The card, shark and cat need a credit, Streamline's link and a word on what was changed; the rest is thanks. */}
+        <Panel title="Doodles">
+          <p>
+            The playing card, shark fin and lucky cat are from the Freehand set by <Out href="https://streamlinehq.com">Streamline</Out>. The coins and coffee are
+            from <Out href="https://khushmeen.com/icons.html">Doodle Icons</Out> by Khushmeen Sidhu.
+          </p>
+          <p className="mt-3 text-sm text-ink/75">
+            Streamline’s are used under <Out href="https://creativecommons.org/licenses/by/4.0/">Creative Commons Attribution 4.0</Out> and Khushmeen’s are in the public domain (
+            <Out href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</Out>). All five have been recoloured to match the pencil, and the coins and coffee have thinner lines.
+          </p>
+        </Panel>
         <Panel title="The app">
           <p>
             Made by Joe Reece with <Out href="https://tauri.app">Tauri</Out>, <Out href="https://nextjs.org">Next.js</Out>, <Out href="https://react.dev">React</Out>,{" "}
             <Out href="https://tailwindcss.com">Tailwind CSS</Out>, <Out href="https://gsap.com">GSAP</Out> and <Out href="https://lucide.dev">Lucide</Out> icons.
           </p>
           <p className="mt-3">
-            The code is <Out href="https://github.com/JosephReece/blackjack-trainer">on GitHub</Out> and free to use under the MIT licence. The music and fonts keep their own licences.
+            The code is <Out href="https://github.com/JosephReece/blackjack-trainer">on GitHub</Out> and free to use under the MIT licence. The music, doodles and fonts keep their own licences.
           </p>
         </Panel>
       </div>

@@ -62,7 +62,9 @@ import { Cardboard, CutWord, PageTurn, Riffle, TableFrame, cardEdges } from "./p
 import { DrillPage } from "./DrillPage";
 import { LimitRow, OptionGrid, OptionRow, SessionRow, SystemRow } from "./homeRows";
 import { SettingsPanel } from "./SettingsPanel";
+import { Sketch } from "./Sketches";
 import { ScaleConfirm } from "./ScaleConfirm";
+import { UpdateNotice } from "./UpdateNotice";
 import { Chip, Segmented } from "./controls";
 
 type Status = "home" | "running" | "paused" | "done" | "stats" | "credits";
@@ -107,6 +109,8 @@ const SHUFFLE_MS = { off: 0, fast: 650, normal: 1150 } as const;
 
 /** How long quick add shows the count to remember. */
 const COUNT_MS = 1600;
+/** How long a round you're sitting out stays on the table. */
+const SIT_OUT_MS = 5000;
 
 /** The two looks of plain button that aren't cut-outs. */
 const BUTTON = "paper paper-button px-5 py-2.5 text-sm";
@@ -174,6 +178,8 @@ export default function Trainer() {
     outcome?: Outcome;
     /** a dealt-out round with no decision (count-only training) */
     watch?: boolean;
+    /** a round the player has wonged out of */
+    satOut?: boolean;
     /** accepted as a close call rather than the best play */
     close?: string;
   } | null>(
@@ -423,9 +429,11 @@ export default function Trainer() {
         statsRef.current = next;
         setStats(next);
       }
-      setFeedback({ ok: true, given: "", timeout: false, points: 0, money, outcome, watch: true });
+      // Sitting out is all about counting the cards you aren't playing, so there's longer to take them in.
+      const satOut = sitting && s.wongOut;
+      setFeedback({ ok: true, given: "", timeout: false, points: 0, money, outcome, watch: true, satOut });
       setPhase("feedback");
-      advanceTimer.current = setTimeout(advance, Math.max(1500, s.autoAdvanceMs * 2));
+      advanceTimer.current = setTimeout(advance, satOut ? SIT_OUT_MS : Math.max(1500, s.autoAdvanceMs * 2));
     };
   });
 
@@ -806,6 +814,11 @@ export default function Trainer() {
               {feedback && status === "running" && feedback.watch && bankroll && !!feedback.money && (
                 <div className={`paper px-3 py-1 font-pencil text-xl leading-none ${feedback.money > 0 ? "text-pos" : "text-neg"}`}>{fmtMoney(feedback.money, true)}</div>
               )}
+              {feedback?.satOut && status === "running" && (
+                <button onClick={advance} className="paper paper-button px-3 py-1.5 text-sm font-semibold pointer-coarse:px-6 pointer-coarse:py-2">
+                  Next <kbd className="ml-1 border border-ink/45 px-1 font-sans font-normal pointer-coarse:hidden">Space</kbd>
+                </button>
+              )}
               {feedback && status === "running" && !feedback.watch && (
                 <Verdict key={`${q.id}:${stats.total}`} ok={feedback.ok} party={feedback.ok && stats.streak > 0 && stats.streak % 5 === 0}>
                   <span data-stamp className={`stamped -rotate-3 rounded border-[0.16rem] border-current px-2.5 py-0.5 text-2xl leading-tight ${feedback.ok ? "text-pos" : "text-neg"}`}>
@@ -869,7 +882,7 @@ export default function Trainer() {
           accuracy={accuracy}
           durationMs={elapsed}
           best={best}
-          onAgain={start}
+          onAgain={() => start()}
           onHome={() => turnPage(() => setStatus("home"))}
         />
       )}
@@ -925,6 +938,8 @@ export default function Trainer() {
       )}
 
       {s.frameGraph && <FrameGraph onClose={() => setSettings({ ...s, frameGraph: false })} />}
+
+      {s.updates && <UpdateNotice show={status === "home" && !showSettings && !showCharts && !showBetPicker} onNever={() => setSettings({ ...s, updates: false })} />}
 
       {trialScale !== null && (
         <ScaleConfirm
@@ -1801,7 +1816,8 @@ function Home({
           </div>
         ))}
         <div data-wire className="spiral pointer-events-none absolute -left-3 bottom-3 top-14 z-20 w-10" aria-hidden />
-        <div ref={page} className="relative isolate pt-11">
+        {/* The tabs are stuck to the backs of their pages: the front one shows above the pad, the other behind all of it. */}
+        <div ref={page} className="pointer-events-none relative pt-11">
         <div role="tablist" aria-label="What to practise" className="absolute inset-x-0 top-0 flex gap-1.5 pl-12 @md:pl-14">
           {(
             [
@@ -1818,15 +1834,16 @@ function Home({
                 aria-selected={on}
                 data-tab={on ? "front" : "behind"}
                 onClick={() => !on && flipPage(page.current!, root.current!, v === "exercise", () => flushSync(() => set("sessionType", v)))}
-                className={`paper construction ${edge} h-14 px-5 pb-3 font-cut text-2xl leading-none transition-[translate] @md:px-7 ${on ? "" : "translate-y-1.5 hover:translate-y-0.5"}`}
-                style={{ "--sheet": on ? colour : `color-mix(in srgb, ${colour} 78%, #6d5f48)` } as React.CSSProperties}
+                className={`paper construction pointer-events-auto ${edge} h-14 px-5 pb-5 font-cut text-2xl leading-none transition-[translate] @md:px-7 ${on ? "-z-5" : "-z-30 translate-y-1.5 hover:translate-y-0.5"}`}
+                style={{ "--sheet": colour } as React.CSSProperties}
               >
+                <span data-dull className={`absolute inset-0 -z-1 bg-[#6d5f48] [clip-path:var(--edge)] ${on ? "opacity-0" : "opacity-22"}`} />
                 {name}
               </button>
             );
           })}
         </div>
-        <div className="relative isolate grid pb-6 pl-12 pr-4 pt-7 @md:pl-14 @md:pr-5">
+        <div className="pointer-events-auto relative isolate grid pb-6 pl-12 pr-4 pt-7 @md:pl-14 @md:pr-5">
         <div className={`backing lined [--edge:var(--cut-2)] ${training ? "" : "[--sheet:#eaf1f5]"}`} />
         {/* The margin. */}
         <div className="pointer-events-none absolute inset-y-0.5 left-10 -z-1 w-[0.06rem] bg-[rgb(200_70_60/0.45)] @md:left-11" aria-hidden />
@@ -1835,7 +1852,7 @@ function Home({
         <div className={`@container flex min-w-0 flex-col gap-6 [grid-area:1/1] ${training ? "invisible" : ""}`} inert={training}>
           <DrillPage s={s} set={set} setSettings={setSettings} />
         </div>
-        <div className={`flex min-w-0 flex-col gap-6 [grid-area:1/1] ${training ? "" : "invisible"}`} inert={!training}>
+        <div className={`@container/page flex min-w-0 flex-col gap-6 [grid-area:1/1] ${training ? "" : "invisible"}`} inert={!training}>
         <div className="space-y-6">
           <div>
             <div className={label}>Train</div>
@@ -1848,6 +1865,9 @@ function Home({
             </div>
           </div>
 
+          <div className="relative">
+          {/* Doodles go where the page is blank, under everything else, and only when it's wide enough to leave a blank. */}
+          <Sketch of="card" className="absolute bottom-0.5 right-[4.5rem] -z-1 hidden w-[5.75rem] rotate-12 @min-[25.5rem]/page:block" />
           <div className={`transition-opacity ${handsMatter ? "" : "pointer-events-none opacity-35"}`}>
             <div className={label}>
               Hands
@@ -1859,6 +1879,7 @@ function Home({
                 </Chip>
               ))}
             </div>
+          </div>
           </div>
           <div>
             <div className="mb-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
@@ -1895,13 +1916,16 @@ function Home({
               </button>
             </div>
             {/* Always two lines tall: rule sets differ in length. */}
-            <p className="mt-3 min-h-[3.25em] text-[0.8125rem] leading-relaxed text-ink/80">
-              {ruleTags(s).join(", ")}.
-            </p>
+            <div className="relative mt-3">
+              <Sketch of="shark" className="absolute -bottom-5 right-1 -z-1 hidden w-[5rem] -rotate-6 @min-[25.5rem]/page:block" />
+              <p className="min-h-[3.25em] text-[0.8125rem] leading-relaxed text-ink/80 @min-[25.5rem]/page:pr-[6.5rem]">{ruleTags(s).join(", ")}.</p>
+            </div>
           </div>
         </div>
 
         {/* Rows that don't apply dim rather than disappear, so nothing shifts. */}
+        <div className="relative">
+        <Sketch of="coins" className="absolute right-5 top-[6.25rem] -z-1 hidden w-[5.25rem] -rotate-12 @min-[27.5rem]/page:block" />
         <OptionGrid>
           <SessionRow s={s} setSettings={setSettings} />
           <LimitRow s={s} set={set} label="Per hand" />
@@ -1944,6 +1968,7 @@ function Home({
             <SystemRow s={s} set={set} />
           </OptionRow>
         </OptionGrid>
+        </div>
         </div>
         </div>
         </div>

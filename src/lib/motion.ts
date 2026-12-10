@@ -318,6 +318,8 @@ export function popUpHome(root: HTMLElement) {
       .from(fan, { rotation: -38, x: () => Number(gsap.getProperty(fan[0], "x")), duration: 0.5 * k, ease: "power2.inOut" }, 0.5 * k)
       .from(seen("[data-dealt]"), { y: (_, el) => innerHeight - el.getBoundingClientRect().top + 60, x: "-=90", rotation: "-=200", duration: 0.5 * k, ease: "power3.out", stagger: 0.16 * k }, 0.95 * k);
     all(root, "[data-sheet] .pencil").filter((s) => s.parentElement!.getAttribute("aria-pressed") === "true" && shown(s)).forEach((s, i) => drawPencil(s as unknown as SVGSVGElement, (0.6 + i * 0.06) * k));
+    // Doodles come last, each wiped in from the left.
+    tl.fromTo(seen("[data-sketch]").filter(shown), { clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0% 0 0)", duration: 0.45 * k, ease: "power1.inOut", stagger: 0.25 * k, clearProps: "clipPath" }, 0.9 * k);
     [1000, 1160].forEach((ms) => sfx.ambient("card", 0.45, ms * k));
     sfx.ambient("page", 0.5, 120);
 
@@ -350,8 +352,8 @@ export function popUpHome(root: HTMLElement) {
   let next: gsap.core.Tween;
   const later = (first?: boolean) => {
     next = gsap.delayedCall(first ? 2.6 : rand(4, 7.5), () => {
-      // Nothing stirs under an open dialog.
-      if (!document.querySelector("[data-dialog]")) [draught, draught, hop][first ? 0 : Math.floor(Math.random() * 3)]();
+      // Nothing stirs under an open dialog, or while a page is being turned.
+      if (!endFlip && !document.querySelector("[data-dialog]")) [draught, draught, hop][first ? 0 : Math.floor(Math.random() * 3)]();
       later();
     });
   };
@@ -577,9 +579,11 @@ function panel(src: HTMLElement, start: number, size: number, back: HTMLElement,
     prune(src, copy, y, y + size);
   }
   copy.classList.add("in-flight");
-  copy.querySelectorAll<SVGElement>(".pencil").forEach((x) => Number(x.style.opacity) === 0 && x.remove());
-  // Rings caught half drawn are finished off.
+  // Rings that have been rubbed out.
+  copy.querySelectorAll<SVGElement>(".pencil").forEach((x) => x.style.opacity === "0" && x.remove());
+  // Rings and doodles caught half drawn are finished off.
   copy.querySelectorAll<SVGPathElement>(".pencil path").forEach((x) => (x.style.strokeDasharray = "none"));
+  copy.querySelectorAll<SVGElement>("[data-sketch]").forEach((x) => (x.style.clipPath = ""));
   Object.assign(copy.style, { position: "absolute", left: upright ? `${-start}px` : "0", top: upright ? "0" : `${-start}px`, width: `${src.offsetWidth}px`, height: `${src.offsetHeight}px`, maxWidth: "none", maxHeight: "none", margin: "0", transform: "none" });
   // Nothing to shade above an upright page but its tab.
   const shade = box({ inset: "0", top: upright ? `${(src.lastElementChild as HTMLElement).offsetTop}px` : "0" });
@@ -592,8 +596,26 @@ function panel(src: HTMLElement, start: number, size: number, back: HTMLElement,
   const rear = box({ ...face, display: "none", transform: `rotate${axis}(180deg)` }, back, rearShade);
   const el = box({ left: "0", width: `${upright ? size : src.offsetWidth}px`, height: `${upright ?? size}px`, transformStyle: "preserve-3d", willChange: "transform" }, front, rear);
   const along = upright ? "90deg, " : "";
+  // A page's own tab darkens along with it, and shows from behind.
+  const tab = upright ? copy.querySelector<HTMLElement>("[data-tab=front]") : null;
+  const tabShades = [0, 1].map(() => box({ inset: "0", clipPath: "var(--edge)" }));
+  const tabs: HTMLElement[] = [];
+  if (tab) {
+    const [t, s] = [src.querySelector("[data-tab=front]")!.getBoundingClientRect(), src.getBoundingClientRect()];
+    const reverse = tab.cloneNode(true) as HTMLElement;
+    [...reverse.childNodes].forEach((n) => n.nodeType === Node.TEXT_NODE && n.remove());
+    Object.assign(reverse.style, { position: "absolute", zIndex: "0", top: "0", left: `${size - (t.left - s.left - start) - t.width}px`, width: `${t.width}px`, transform: "scaleX(-1)" });
+    reverse.classList.add("in-flight");
+    rear.prepend(reverse);
+    tab.append(tabShades[0]);
+    reverse.append(tabShades[1]);
+    tabs.push(tab, reverse);
+    Object.assign(copy.style, { isolation: "isolate" });
+    copy.classList.add("flat-paper");
+  }
   return {
     el,
+    tabs,
     /** Turn to `local` degrees. `from` and `to` are the angles to the light at its top and bottom edges, so a bend shades smoothly. `lift` raises its hinge. */
     turn(local: number, from: number, to = from, lift = 0) {
       el.style.transform = `translateZ(${lift.toFixed(2)}px) rotate${axis}(${local}deg)`;
@@ -604,6 +626,7 @@ function panel(src: HTMLElement, start: number, size: number, back: HTMLElement,
       rear.style.display = facing ? "none" : "";
       shade.style.background = `linear-gradient(${along}${dark(from, 0.34)}, ${dark(to, 0.34)})`;
       rearShade.style.background = `linear-gradient(${along}${dark(to, 0.22, 0.05)}, ${dark(from, 0.22, 0.05)})`;
+      if (tab) [tabShades[0].style.background, tabShades[1].style.background] = [dark((from + to) / 2, 0.34), dark((from + to) / 2, 0.22, 0.05)];
     },
   };
 }
@@ -622,21 +645,37 @@ const ruledBack = (colour: string) => {
 /**
  * Turn a page of the spiral notebook: over the front, then round the wire to the back (or the other way about).
  * The page is cut into upright hinged slices so it bends. Its free edge leads as it's picked up and trails as it's
- * put down. Only the turning page's own tab travels with it.
+ * put down. Only the turning page's own tab travels with it, sinking and dulling on the way to the back.
  */
 export function flipPage(page: HTMLElement, host: HTMLElement, over: boolean, swap: () => void) {
   endFlip?.();
   const k = pace();
   if (!k) return swap();
   const book = page.closest<HTMLElement>("[data-scroll]")!;
+  // A draught that's already lifting the notebook would leave it out of line with the copy of its page.
+  const loose = all(host, "[data-pad],[data-under-blow]");
+  gsap.killTweensOf(loose);
+  gsap.set(loose, { rotationX: 0, rotationY: 0, rotationZ: 0, x: 0, y: 0 });
   const [p, r] = [page.getBoundingClientRect(), host.getBoundingClientRect()];
   // Only as much of the page as shows: the rest is out of sight below.
   const height = Math.min(p.height, book.getBoundingClientRect().bottom - p.top);
   const [left, top] = [p.left - r.left, p.top - r.top];
   const slices = 6;
-  const alone = (copy: ReturnType<typeof panel>) => {
-    copy.el.querySelectorAll("[data-tab=behind]").forEach((tab) => ((tab as HTMLElement).style.visibility = "hidden"));
+  const alone = (copy: ReturnType<typeof panel>, hide = "[data-tab=behind]") => {
+    copy.el.querySelectorAll<HTMLElement>(hide).forEach((tab) => (tab.style.visibility = "hidden"));
     return copy;
+  };
+  const [front, behind] = ["front", "behind"].map((x) => page.querySelector<HTMLElement>(`[data-tab=${x}]`)!);
+  // The tab of the page being turned, and the one that stays.
+  const [own, other] = over ? [front, behind] : [behind, front];
+  // How far down a tab sits at the back. The one that was clicked may be partway up, under the mouse.
+  const rest = 0.375 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const now = parseFloat(getComputedStyle(behind).translate.split(" ")[1]) || 0;
+  const [ownDrop, otherDrop] = over ? [rest, now] : [now, rest];
+  [own, other].forEach((tab) => (tab.style.transition = "none"));
+  const sink = (tab: HTMLElement, low: number, drop: number) => {
+    tab.style.translate = `0 ${(low * drop).toFixed(2)}px`;
+    tab.querySelector<HTMLElement>("[data-dull]")!.style.opacity = `${0.22 * low}`;
   };
   const build = () => {
     const w = p.width / slices;
@@ -663,29 +702,31 @@ export function flipPage(page: HTMLElement, host: HTMLElement, over: boolean, sw
 
   let parts = over ? build() : [];
   // Coming back, the page being covered has to stay in view until the other one lands on it.
-  const under = over ? null : alone(panel(page, 0, p.width, blank("#fff"), height));
+  const under = over ? null : alone(panel(page, 0, p.width, blank("#fff"), height), "[data-tab]");
   swap();
   if (!over) parts = build();
 
-  const still = sheet("25");
+  const still = sheet("33");
+  const content = page.lastElementChild as HTMLElement;
   if (under) {
     Object.assign(under.el.style, { left: `${left}px`, top: `${top}px` });
     still.append(under.el);
-    page.style.opacity = "0";
+    content.style.opacity = "0";
   }
-  const spare = page.querySelector<HTMLElement>("[data-tab=behind]");
-  if (spare) spare.style.opacity = "0";
-  const layer = sheet("30");
+  own.style.visibility = "hidden";
+  const layer = sheet("34");
   layer.append(box({ left: `${left}px`, top: `${top}px`, width: `${p.width}px`, height: "0", transformStyle: "preserve-3d" }, parts[0].el));
   // The wire runs through the page, so it stays in front of it.
   const wire = host.querySelector<HTMLElement>("[data-wire]")!;
   const w = wire.getBoundingClientRect();
   const loops = wire.cloneNode() as HTMLElement;
   Object.assign(loops.style, { left: `${w.left - r.left}px`, top: `${w.top - r.top}px`, bottom: "auto", width: `${w.width}px`, height: `${Math.min(w.height, height)}px` });
-  const front = sheet("31");
-  front.append(loops);
+  const rings = sheet("35");
+  rings.append(loops);
+  // Or there would be two sets of shadows until the end.
+  wire.style.visibility = "hidden";
   // Behind the notebook, but still on top of everything else on the table.
-  Object.assign(book.style, { position: "relative", zIndex: "2" });
+  Object.assign(book.style, { position: "relative", zIndex: "32" });
 
   const smooth = gsap.parseEase("sine.inOut");
   const place = (t: number) => {
@@ -693,10 +734,14 @@ export function flipPage(page: HTMLElement, host: HTMLElement, over: boolean, sw
     const bend = -13 * Math.sin(2 * Math.PI * t);
     parts.forEach((s, i) => s.turn(i ? bend : hinge, hinge + bend * (i - 0.5), hinge + bend * (i + 0.5)));
     // Left of the wire the page covers no part of the notebook, so that's where it can slip behind.
-    layer.style.zIndex = hinge < -190 ? "1" : "30";
+    layer.style.zIndex = hinge < -190 ? "31" : "34";
+    const back = gsap.utils.clamp(0, 1, (-hinge - 90) / 180);
+    parts.forEach((s) => s.tabs.forEach((tab) => sink(tab, back, ownDrop)));
+    sink(other, 1 - gsap.utils.clamp(0, 1, -hinge / 90), otherDrop);
+    other.style.zIndex = hinge < -180 ? "-5" : "-30";
     // The notebook drifts with the mouse; keep up with it.
-    const now = page.getBoundingClientRect();
-    for (const el of [still, layer, front]) el.style.translate = `${now.left - p.left}px ${now.top - p.top}px`;
+    const at = page.getBoundingClientRect();
+    for (const el of [still, layer, rings]) el.style.translate = `${at.left - p.left}px ${at.top - p.top}px`;
   };
   const at = { t: over ? 0 : 1 };
   place(at.t);
@@ -706,9 +751,15 @@ export function flipPage(page: HTMLElement, host: HTMLElement, over: boolean, sw
   finishWithin(tween, 1800);
   endFlip = () => {
     tween.kill();
-    [still, layer, front].forEach((el) => el.remove());
-    page.style.opacity = "";
-    if (spare) spare.style.opacity = "";
+    [still, layer, rings].forEach((el) => el.remove());
+    content.style.opacity = wire.style.visibility = "";
+    for (const tab of [own, other]) {
+      Object.assign(tab.style, { translate: "", zIndex: "", visibility: "" });
+      tab.querySelector<HTMLElement>("[data-dull]")!.style.opacity = "";
+      // Settled before transitions come back, or it would ease into where it already is.
+      void tab.offsetWidth;
+      tab.style.transition = "";
+    }
     Object.assign(book.style, { position: "", zIndex: "" });
     endFlip = null;
   };
