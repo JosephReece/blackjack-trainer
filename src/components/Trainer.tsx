@@ -2,10 +2,10 @@
 
 import { Component, ReactNode, RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { Answer, Category, DuelQ, DuelSpot, Engine, InsuranceQ, NumberQ, Outcome, PlayQ, PlaySteps, Question, checkAnswer, fmtDecks, fmtEv, fmtSigned } from "@/lib/engine";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Answer, Category, Engine, InsuranceQ, NumberQ, Outcome, PlayQ, PlaySteps, Question, Recall, RecallQ, checkAnswer, fmtDecks, fmtRecall, fmtSigned } from "@/lib/engine";
 import { SoundName, sfx } from "@/lib/sound";
-import { SYSTEMS } from "@/lib/counting";
-import type { SystemId } from "@/lib/counting";
+import { music } from "@/lib/music";
 import {
   BET_PRESETS,
   CATEGORY_LABEL,
@@ -16,8 +16,10 @@ import {
   SessionRecord,
   Settings,
   chipValues,
+  decksOf,
   matchBetPreset,
   fmtEdge,
+  heard,
   houseEdge,
   matchPreset,
   ruleTags,
@@ -26,6 +28,8 @@ import {
   loadSettings,
   saveHistory,
   saveSettings,
+  scoringOf,
+  toggleMute,
   DEFAULT_SETTINGS,
 } from "@/lib/settings";
 import { ACTION_LABEL, Action } from "@/lib/strategy";
@@ -34,7 +38,6 @@ import {
   BarChart3,
   ChevronDown,
   CornerDownLeft,
-  Flag,
   Pause,
   Play,
   RotateCcw,
@@ -48,15 +51,21 @@ import { actionSheet, feltVars, playVars } from "@/lib/palette";
 import { installPaper } from "@/lib/paper";
 import { MistakeRecord, assessMistake, fmtUnits } from "@/lib/review";
 import { StatsView } from "./StatsView";
+import { CreditsView } from "./CreditsView";
+import { MistakeTable } from "./MistakeTable";
+import { AlarmClock } from "./AlarmClock";
 import { ChartsPanel } from "./ChartsPanel";
+import { FrameGraph } from "./FrameGraph";
 import { CardAnim, CardLookContext, PlayingCard } from "./PlayingCard";
 import { BetView, ChipStack, chipsFor } from "./Chips";
-import { CutWord, PageTurn, Riffle, TableFrame } from "./paper";
+import { Cardboard, CutWord, PageTurn, Riffle, TableFrame, cardEdges } from "./paper";
+import { DrillPage } from "./DrillPage";
+import { LimitRow, OptionGrid, OptionRow, SessionRow, SystemRow } from "./homeRows";
 import { SettingsPanel } from "./SettingsPanel";
 import { ScaleConfirm } from "./ScaleConfirm";
 import { Chip, Segmented } from "./controls";
 
-type Status = "home" | "running" | "paused" | "done" | "stats";
+type Status = "home" | "running" | "paused" | "done" | "stats" | "credits";
 type Phase = "flash" | "answer" | "feedback";
 
 interface Stats {
@@ -96,6 +105,9 @@ const fmtMoney = (n: number, signed = false) => {
 const STAGGER = { off: 0, fast: 90, normal: 170 } as const;
 const SHUFFLE_MS = { off: 0, fast: 650, normal: 1150 } as const;
 
+/** How long quick add shows the count to remember. */
+const COUNT_MS = 1600;
+
 /** The two looks of plain button that aren't cut-outs. */
 const BUTTON = "paper paper-button px-5 py-2.5 text-sm";
 const BUTTON_MAIN = "paper paper-button construction edge-3 px-7 py-2.5 font-cut text-2xl leading-none [--sheet:var(--color-cut-yellow)]";
@@ -113,12 +125,14 @@ function handValueLabel(cards: Card[]) {
   return soft && total < 21 ? `soft ${total}` : String(total);
 }
 
+const sentence = (x: string) => x[0].toUpperCase() + x.slice(1);
+
 function answerLabel(q: Question, a: Answer | null): string {
   if (a === null) return "No answer";
   if (q.kind === "play") return ACTION_LABEL[a as Action];
   if (q.kind === "insurance") return a ? "Insure" : "No insurance";
   if (q.kind === "bet") return a === 0 ? "Sit out" : `${a} units`;
-  if (q.kind === "duel") return a === 0 ? "Left spot" : "Right spot";
+  if (q.kind === "recall") return sentence(fmtRecall(a as Recall));
   if (q.tray) return `${fmtDecks(a as number)} decks`;
   const [x, y] = Array.isArray(a) ? a : [a as number];
   return y === undefined ? fmtSigned(x) : `${fmtSigned(x)} / TC ${fmtSigned(y)}`;
@@ -128,13 +142,15 @@ function correctLabel(q: Question): string {
   if (q.kind === "play") return ACTION_LABEL[q.answer];
   if (q.kind === "insurance") return q.answer ? "Insure" : "No insurance";
   if (q.kind === "bet") return q.answer === 0 ? "Sit out" : `${q.answer} units`;
-  if (q.kind === "duel") return q.answer === 0 ? "Left spot" : "Right spot";
+  if (q.kind === "recall") return sentence(fmtRecall(q.answer));
   if (q.tray) return `${fmtDecks(q.answer)} decks`;
   return q.second ? `${fmtSigned(q.answer)} / TC ${fmtSigned(q.second.answer)}` : fmtSigned(q.answer);
 }
 
 export default function Trainer() {
-  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [saved, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  // Settings added since these were loaded (the app updates in place while it's being worked on) get their defaults.
+  const settings = useMemo<Settings>(() => ({ ...DEFAULT_SETTINGS, ...saved }), [saved]);
   const [loaded, setLoaded] = useState(false);
   const [history, setHistory] = useState<SessionRecord[]>([]);
   const [showSettings, setShowSettings] = useState(false);
@@ -205,12 +221,27 @@ export default function Trainer() {
   useEffect(() => {
     if (loaded) saveSettings(settings);
     engine.current?.update(settings);
-    sfx.configure(settings.sound, settings.volume, settings.ambience);
+    const on = heard(settings);
+    sfx.configure(on.sound, settings.volume, settings.ambience);
+    if (loaded) music.configure(on.music, settings.musicVolume);
     setMotion(settings.animations);
   }, [settings, loaded]);
 
+  const playing = status === "running" || status === "paused";
+  useEffect(() => music.play(playing ? "game" : "menu"), [playing]);
+  useEffect(() => {
+    const presses = ["pointerdown", "pointerup", "keydown"];
+    presses.forEach((e) => window.addEventListener(e, music.wake));
+    document.addEventListener("visibilitychange", music.update);
+    return () => {
+      presses.forEach((e) => window.removeEventListener(e, music.wake));
+      document.removeEventListener("visibilitychange", music.update);
+      music.configure(false, 0);
+    };
+  }, []);
+
   const s = settings;
-  const bankroll = s.scoreMode === "bankroll";
+  const bankroll = scoringOf(s) === "bankroll";
   const practised = useMemo(() => {
     const hands = HAND_TYPES.filter((h) => s.hands[h.id]).map((h) => h.label);
     if (s.sessionType === "training") {
@@ -240,6 +271,9 @@ export default function Trainer() {
   // Placing chips takes longer than a play decision, so bets get extra time.
   const limitMs = (s.decisionLimit + (q?.kind === "bet" ? s.betLeeway : 0)) * 1000;
 
+  // In quick add the limit is on seeing the cards, not on answering.
+  const timed = q?.kind === "recall" ? phase === "flash" && flashIdx === 1 : phase === "answer";
+
   const finishNow = useCallback(() => {
     clearAdvance();
     const st = statsRef.current;
@@ -258,8 +292,8 @@ export default function Trainer() {
         total: st.total,
         durationMs: endAt.current - sessionStart.current,
         drills: practised,
-        mode: settings.scoreMode,
-        net: settings.scoreMode === "bankroll" ? st.bank - settings.bankroll : undefined,
+        mode: scoringOf(settings),
+        net: scoringOf(settings) === "bankroll" ? st.bank - settings.bankroll : undefined,
         byCat: st.byCat,
         mistakes: st.mistakes,
         evLost: st.evLost,
@@ -273,7 +307,7 @@ export default function Trainer() {
         return next;
       });
     }
-  }, [practised, settings.scoreMode, settings.bankroll, settings.unit, status]);
+  }, [practised, settings, status]);
   const finish = useCallback(() => turnPage(finishNow), [finishNow]);
 
   const nextQuestion = useCallback(() => {
@@ -292,7 +326,7 @@ export default function Trainer() {
       setPlaced([]);
       if (nq.kind === "play" && nq.watch) {
         watchRef.current(nq);
-      } else if (nq.kind === "number" && nq.flash.length) {
+      } else if (nq.kind === "recall" || (nq.kind === "number" && nq.flash.length)) {
         setFlashIdx(0);
         setPhase("flash");
       } else {
@@ -434,7 +468,7 @@ export default function Trainer() {
         }
         if (bankroll && outcome) money = sitting ? 0 : outcome.net * s.unit;
       } else if (bankroll) {
-        money = (q.kind === "number" || q.kind === "duel") && !ok ? -s.unit : 0;
+        money = (q.kind === "number" || q.kind === "recall") && !ok ? -s.unit : 0;
       }
 
       const mistake = ok ? undefined : assessMistake(q, a, answerLabel(q, a), correctLabel(q), rt, s);
@@ -463,8 +497,8 @@ export default function Trainer() {
       sfx.play(ok ? "correct" : "wrong", q.kind === "bet" ? 120 : 0);
       setPhase("feedback");
 
-      // Minigames reveal something worth a look (EVs, deck lines), so give it a moment.
-      const reveals = q.kind === "duel" || (q.kind === "number" && !!q.tray);
+      // The tray is marked up afterwards, which is worth a look, so give it a moment.
+      const reveals = q.kind === "number" && !!q.tray;
       const base = outcome ? Math.max(1600, s.autoAdvanceMs) : reveals ? Math.max(1400, s.autoAdvanceMs) : s.autoAdvanceMs;
       const delay = ok ? base : s.pauseOnMistake ? -1 : Math.max(1500, base);
       if (delay >= 0) advanceTimer.current = setTimeout(advance, delay);
@@ -500,7 +534,19 @@ export default function Trainer() {
 
   // ---- flash sequence for count drills ----
   useEffect(() => {
-    if (status !== "running" || phase !== "flash" || !q || q.kind !== "number") return;
+    if (status !== "running" || phase !== "flash" || !q) return;
+    if (q.kind === "recall") {
+      // Quick add: the count first, then the whole hand for as long as the time limit. After a pause it gets what was left.
+      const left = limitMs || s.addTime;
+      const wait = flashIdx ? left - (performance.now() - qStart.current) : COUNT_MS + (turning() ? 650 * pace() : 0);
+      const id = setTimeout(() => {
+        qStart.current = performance.now();
+        if (flashIdx) setPhase("answer");
+        else setFlashIdx(1);
+      }, wait);
+      return () => clearTimeout(id);
+    }
+    if (q.kind !== "number") return;
     const id = setTimeout(() => {
       if (flashIdx + s.flashGroup >= q.flash.length) {
         setPhase("answer");
@@ -508,7 +554,7 @@ export default function Trainer() {
       } else setFlashIdx(flashIdx + s.flashGroup);
     }, s.flashSpeed);
     return () => clearTimeout(id);
-  }, [status, phase, flashIdx, q, s.flashGroup, s.flashSpeed]);
+  }, [status, phase, flashIdx, q, s.flashGroup, s.flashSpeed, s.addTime, limitMs]);
 
   // ---- decision limit & session limit ----
   useEffect(() => {
@@ -520,10 +566,10 @@ export default function Trainer() {
         finish();
         return;
       }
-      if (s.decisionLimit > 0 && phase === "answer") {
+      if (s.decisionLimit > 0 && timed) {
         const left = limitMs - (t - qStart.current);
         setDecisionLeft(left);
-        if (left <= 0) submit(null);
+        if (left <= 0 && phase === "answer") submit(null);
       } else setDecisionLeft(null);
     };
   });
@@ -557,7 +603,7 @@ export default function Trainer() {
       const target = e.target as HTMLElement;
       const typing = target.tagName === "INPUT" || target.tagName === "SELECT";
       if (showBetPicker) return;
-      if (e.key === "Escape" && status === "stats" && !showSettings && !showCharts) {
+      if (e.key === "Escape" && (status === "stats" || status === "credits") && !showSettings && !showCharts) {
         setStatus("home");
         return;
       }
@@ -575,7 +621,7 @@ export default function Trainer() {
       if (showSettings || showBetPicker) return;
       if (!typing && (e.key === "m" || e.key === "M")) {
         e.preventDefault();
-        setSettings((x) => ({ ...x, sound: !x.sound }));
+        setSettings(toggleMute);
         return;
       }
       if (target.tagName !== "SELECT" && (e.key === "c" || e.key === "C")) {
@@ -620,9 +666,6 @@ export default function Trainer() {
       } else if (q.kind === "insurance") {
         if (k === "Y" || k === "I") submit(true);
         if (k === "N") submit(false);
-      } else if (q.kind === "duel") {
-        if (e.key === "1" || e.key === "ArrowLeft") submit(0);
-        if (e.key === "2" || e.key === "ArrowRight") submit(1);
       } else if (q.kind === "bet") {
         const b = betRef.current;
         const n = Number(e.key);
@@ -661,7 +704,7 @@ export default function Trainer() {
       className={`safe-area relative flex flex-col bg-felt text-ink ${status === "home" || status === "running" || status === "paused" ? "h-dvh overflow-hidden" : "min-h-dvh"}`}
       style={{ ...feltVars(s.felt), ...playVars(s.playColors) } as React.CSSProperties}
     >
-      <TableFrame key={status === "running" || status === "paused" ? "table" : "desk"} deep={status === "home"} />
+      {status === "stats" || status === "done" ? <Cardboard /> : <TableFrame key={playing ? "table" : "desk"} deep={status === "home"} />}
       <PageTurn />
       {status === "home" && (
         <Home
@@ -693,7 +736,6 @@ export default function Trainer() {
             paused={status === "paused"}
             onPause={() => (status === "paused" ? resume() : pause())}
             onReset={resetSession}
-            onEnd={finish}
             onSettings={() => {
               pause();
               setShowSettings(true);
@@ -702,10 +744,18 @@ export default function Trainer() {
               pause();
               setShowCharts(true);
             }}
-            onToggleSound={() => setSettings({ ...s, sound: !s.sound })}
+            onToggleSound={() => setSettings(toggleMute)}
           />
-          {decisionLeft !== null && phase === "answer" && (
-            <div className="absolute left-0 top-0 z-10 h-1.5 bg-cut-red stock-rough transition-[width] duration-100 ease-linear" style={{ width: `${Math.max(0, (decisionLeft / limitMs) * 100)}%` }} />
+          {s.decisionLimit > 0 && (
+            <div className="timing pointer-events-none absolute inset-0 z-10">
+              {/* A bar along the top on phones; where there's room, an alarm clock across the table from the discard tray. */}
+              {decisionLeft !== null && timed && (
+                <div className="absolute left-0 top-0 h-1.5 bg-cut-red stock-rough transition-[width] duration-100 ease-linear clocked:hidden" style={{ width: `${Math.max(0, (decisionLeft / limitMs) * 100)}%` }} />
+              )}
+              <div className="absolute right-6 top-1/2 hidden -translate-y-1/2 clocked:block">
+                <AlarmClock limit={limitMs} start={qStart} running={status === "running" && timed} ready={phase === "flash" && !timed} spent={q.kind === "recall" && phase !== "flash"} question={q.id} rang={phase === "feedback" && !!feedback?.timeout} />
+              </div>
+            </div>
           )}
 
           {q.shuffled && phase === "answer" && status === "running" && <Riffle key={q.id} back={<PlayingCard size="deck" />} />}
@@ -713,7 +763,7 @@ export default function Trainer() {
           {discards && status !== "paused" && (
             // Like the tray at the dealer's right: judge decks left from it for the true count.
             <div className="pointer-events-none absolute left-8 top-1/2 hidden -translate-y-1/2 roomy:block" title="Discard tray">
-              <DiscardTray tray={discards} decks={s.decks} reveal={false} height="min(22.5rem, 100cqh - 6rem)" />
+              <DiscardTray tray={discards} decks={decksOf(s)} reveal={false} height="min(22.5rem, 100cqh - 6rem)" />
             </div>
           )}
           <div className="flex min-h-[100cqh] flex-col items-center justify-center gap-3 py-2 short:grid short:grid-cols-[minmax(0,1fr)_14rem] short:justify-items-center short:gap-x-4">
@@ -738,8 +788,9 @@ export default function Trainer() {
                 input2={input2}
                 onAnswer={submit}
                 onSubmitNumbers={submitNumbers}
-                tray={discards ? <FlatTray tray={discards} decks={s.decks} /> : null}
+                tray={discards ? <FlatTray tray={discards} decks={decksOf(s)} /> : null}
                 outcome={phase === "feedback" ? feedback?.outcome : undefined}
+                wrong={phase === "feedback" && feedback?.ok === false}
                 bet={{
                   placed,
                   lastUnits: stats.units,
@@ -778,6 +829,12 @@ export default function Trainer() {
             </div>
           </div>
           </div>
+          {/* In the corner of the table where there's room, otherwise in a row of its own under the cards. */}
+          <div className="z-20 flex shrink-0 justify-center pb-3 sm:absolute sm:bottom-4 sm:right-5 sm:pb-0 [@media(max-height:34rem)]:sm:left-5 [@media(max-height:34rem)]:sm:right-auto">
+            <button onClick={finish} className="paper paper-button construction edge-3 px-4 py-2 text-sm font-semibold [--sheet:var(--color-cut-red)]">
+              End session
+            </button>
+          </div>
         </>
       )}
 
@@ -793,6 +850,8 @@ export default function Trainer() {
           }}
         />
       )}
+
+      {status === "credits" && <CreditsView onBack={() => turnPage(() => setStatus("home"))} />}
 
       {status === "done" && (
         <Summary
@@ -854,9 +913,18 @@ export default function Trainer() {
             clearHistory();
             setHistory([]);
           }}
-          inSession={status === "running" || status === "paused"}
+          onCredits={() => {
+            setShowSettings(false);
+            turnPage(() => {
+              setStatus("credits");
+              window.scrollTo(0, 0);
+            });
+          }}
+          inSession={playing}
         />
       )}
+
+      {s.frameGraph && <FrameGraph onClose={() => setSettings({ ...s, frameGraph: false })} />}
 
       {trialScale !== null && (
         <ScaleConfirm
@@ -894,9 +962,6 @@ function Verdict({ ok, party, children }: { ok: boolean; party: boolean; childre
     </div>
   );
 }
-
-/** Short names so every counting system fits on one segmented control. */
-const SYSTEM_SHORT: Partial<Record<SystemId, string>> = { hiopt1: "HO I", hiopt2: "HO II", omega2: "Omega", halves: "Halves" };
 
 /** House edge on a small scale: green where the player is ahead, amber to red as it grows. */
 function EdgeMeter({ edge }: { edge: number }) {
@@ -938,7 +1003,6 @@ function Hud({
   paused,
   onPause,
   onReset,
-  onEnd,
   onSettings,
   onCharts,
   onToggleSound,
@@ -951,7 +1015,6 @@ function Hud({
   paused: boolean;
   onPause: () => void;
   onReset: () => void;
-  onEnd: () => void;
   onSettings: () => void;
   onCharts: () => void;
   onToggleSound: () => void;
@@ -962,7 +1025,7 @@ function Hud({
       {/* One line when there's room; otherwise the score drops below the buttons. */}
       <div className="flex flex-wrap items-center justify-between gap-y-1.5 px-3 pt-2 @3xl:px-5 @3xl:pt-3">
       <div className={`paper edge-3 order-2 flex w-full items-center justify-between gap-3 whitespace-nowrap px-4 py-1 font-pencil text-lg leading-tight transition-opacity @md:w-auto @md:justify-start @md:gap-5 @3xl:order-none ${s.zenHud ? "opacity-0 hover:opacity-100" : ""}`}>
-        {s.scoreMode === "bankroll" ? (
+        {scoringOf(s) === "bankroll" ? (
           <>
             <span className={`font-medium ${stats.bank < s.bankroll ? "text-neg" : "text-ink"}`}>{fmtMoney(stats.bank)}</span>
             <span className="text-ink/75">{stats.units === 0 ? "sitting out" : `bet ${fmtMoney(stats.units * s.unit)}`}</span>
@@ -1003,14 +1066,9 @@ function Hud({
           <IconButton onClick={onCharts} title="Charts (C)">
             <TableProperties size="1rem" />
           </IconButton>
-          <IconButton onClick={onToggleSound} title={s.sound ? "Mute (M)" : "Unmute (M)"}>
-            {s.sound ? <Volume2 size="1rem" /> : <VolumeX size="1rem" />}
-          </IconButton>
+          <MuteButton s={s} onClick={onToggleSound} />
           <IconButton onClick={onReset} title="Reset session">
             <RotateCcw size="1rem" />
-          </IconButton>
-          <IconButton onClick={onEnd} title="Finish session">
-            <Flag size="1rem" />
           </IconButton>
           <IconButton onClick={onSettings} title="Settings">
             <SettingsIcon size="1rem" />
@@ -1019,6 +1077,16 @@ function Hud({
       </div>
       </div>
     </header>
+  );
+}
+
+function MuteButton({ s, onClick }: { s: Settings; onClick: () => void }) {
+  const on = heard(s);
+  const audible = on.sound || on.music;
+  return (
+    <IconButton onClick={onClick} title={audible ? "Mute (M)" : "Unmute (M)"}>
+      {audible ? <Volume2 size="1rem" /> : <VolumeX size="1rem" />}
+    </IconButton>
   );
 }
 
@@ -1149,6 +1217,7 @@ function QuestionView({
   onAnswer,
   onSubmitNumbers,
   outcome,
+  wrong,
   stagger,
   bet,
   wagerUnits,
@@ -1181,6 +1250,8 @@ function QuestionView({
   onAnswer: (a: Answer) => void;
   onSubmitNumbers: () => void;
   outcome?: Outcome;
+  /** the answer just given was wrong */
+  wrong: boolean;
 }) {
   const fc = s.fourColor;
   const disabled = phase !== "answer";
@@ -1225,6 +1296,7 @@ function QuestionView({
   // Each flashed card group gets a card sound.
   useEffect(() => {
     if (q.kind === "number" && phase === "flash") sfx.play("card");
+    if (q.kind === "recall" && phase === "flash") sfx.play(flashIdx ? "card" : "pencil");
   }, [q, phase, flashIdx]);
 
   if (q.kind === "play" || q.kind === "insurance") {
@@ -1279,7 +1351,7 @@ function QuestionView({
                   </CardRow>
                   <div data-spot={`label${hi}`} className={`h-5 whitespace-nowrap px-2 text-xs leading-5 ${result || active !== null ? "paper" : ""}`}>
                     {result ? result.note : active === null ? null : hi === active ? `Hand ${hi + 1} of ${hands.length}` : handValueLabel(cards)}
-                    {result && s.scoreMode === "bankroll" && wagerUnits !== 0 && (
+                    {result && scoringOf(s) === "bankroll" && wagerUnits !== 0 && (
                       <span className={`ml-2 ${result.result > 0 ? "text-pos" : result.result < 0 ? "text-neg" : "text-ink/75"}`}>
                         {fmtMoney(result.result * s.unit, true)}
                       </span>
@@ -1289,7 +1361,7 @@ function QuestionView({
               );
             })}
           </div>
-          {wagerUnits === undefined && outcome?.insurance !== undefined && s.scoreMode === "bankroll" && (
+          {wagerUnits === undefined && outcome?.insurance !== undefined && scoringOf(s) === "bankroll" && (
             <div className="paper px-2 text-xs leading-5">
               Insurance <span className={outcome.insurance > 0 ? "text-pos" : "text-neg"}>{fmtMoney(outcome.insurance * s.unit, true)}</span>
             </div>
@@ -1302,7 +1374,7 @@ function QuestionView({
               </div>
               <span className="paper px-2 text-xs leading-5">
                 {wagerUnits > 0 ? `Bet $${wagerUnits * s.unit}` : "Sitting out"}
-                {outcome?.insurance !== undefined && s.scoreMode === "bankroll" && wagerUnits > 0 && (
+                {outcome?.insurance !== undefined && scoringOf(s) === "bankroll" && wagerUnits > 0 && (
                   <>
                     {" · Insurance "}
                     <span className={outcome.insurance > 0 ? "text-pos" : "text-neg"}>{fmtMoney(outcome.insurance * s.unit, true)}</span>
@@ -1358,14 +1430,27 @@ function QuestionView({
     );
   }
 
-  if (q.kind === "duel") return <DuelView q={q} s={s} phase={phase} onAnswer={onAnswer} />;
+  if (q.kind === "recall" && phase === "flash")
+    return (
+      <div key={flashIdx} ref={flash} data-clock={s.decisionLimit > 0 || undefined} className={flashIdx ? "flash-cards flex gap-2" : ""} style={{ "--n": q.hand.length } as React.CSSProperties}>
+        {flashIdx ? (
+          q.hand.map((c, i) => <PlayingCard key={i} card={c} fourColor={fc} />)
+        ) : (
+          <div data-card className="paper edge-2 flex flex-col items-center gap-4 px-12 py-8 text-center low:py-5">
+            <div className="font-cut text-3xl leading-tight">Remember this count</div>
+            <div className="font-pencil text-8xl leading-none">{fmtSigned(q.answer.count)}</div>
+          </div>
+        )}
+      </div>
+    );
+  if (q.kind === "recall") return <RecallView q={q} s={s} disabled={disabled} wrong={wrong} inputs={inputs} setInputs={setInputs} onAnswer={onAnswer} />;
 
   // number question
   if (phase === "flash") {
     const group = q.flash.slice(flashIdx, flashIdx + s.flashGroup);
     return (
       <div className="flex flex-col items-center gap-6">
-        <div key={flashIdx} ref={flash} className="flash-cards flex gap-2" style={{ "--n": Math.min(s.flashGroup, q.flash.length) } as React.CSSProperties}>
+        <div key={flashIdx} ref={flash} data-clock={s.decisionLimit > 0 || undefined} className="flash-cards flex gap-2" style={{ "--n": Math.min(s.flashGroup, q.flash.length) } as React.CSSProperties}>
           {group.map((c, i) => (
             <PlayingCard key={i} card={c} fourColor={fc} />
           ))}
@@ -1377,9 +1462,6 @@ function QuestionView({
     );
   }
 
-  const inputCls =
-    "w-40 border-b-[0.16rem] border-dashed border-ink bg-transparent px-2 pb-1 pt-0 text-center font-pencil text-5xl leading-none outline-none placeholder:text-ink/30 focus:border-solid";
-
   return (
     <form
       className={`paper edge-2 flex flex-col items-center gap-4 px-10 py-7 low:gap-2.5 low:py-4 short:py-3 ${q.tray ? "short:grid short:grid-cols-[auto_auto] short:gap-x-10" : ""}`}
@@ -1390,7 +1472,7 @@ function QuestionView({
     >
       {q.tray && (
         <div className="short:row-span-3">
-          <DiscardTray tray={q.tray} decks={s.decks} reveal={phase === "feedback"} height="clamp(6rem, 100cqh - 27rem, 22rem)" />
+          <DiscardTray tray={q.tray} decks={decksOf(s)} reveal={phase === "feedback"} height="clamp(6rem, 100cqh - 27rem, 22rem)" />
         </div>
       )}
       <div className="text-center">
@@ -1410,9 +1492,22 @@ function QuestionView({
             input2.current?.focus();
           }
         }}
-        className={inputCls}
+        className={NUMBER_INPUT}
         placeholder="0"
       />
+      {!disabled && !q.tray && (
+        // Number pads on phones have no minus.
+        <button
+          type="button"
+          // Pressing it mustn't put the keyboard away.
+          onPointerDown={(e) => e.preventDefault()}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setInputs([flipSign(inputs[0]), inputs[1]])}
+          className={SIGN_BUTTON}
+        >
+          + / −
+        </button>
+      )}
       {q.second && (
         <>
           <div className="text-center">
@@ -1426,7 +1521,7 @@ function QuestionView({
             inputMode="decimal"
             autoComplete="off"
             onChange={(e) => setInputs([inputs[0], e.target.value.replace(/[^0-9.+-]/g, "")])}
-            className={inputCls}
+            className={NUMBER_INPUT}
             placeholder="0"
           />
         </>
@@ -1440,8 +1535,117 @@ function QuestionView({
   );
 }
 
-// Card edges: a thin line every few pixels, like a real stack seen from the side.
-const cardEdges = (dir: "top" | "right") => `repeating-linear-gradient(to ${dir}, #f9f7f1 0 2px, #b5aa97 2px 3px)`;
+const NUMBER_INPUT =
+  "w-40 border-b-[0.16rem] border-dashed border-ink bg-transparent px-2 pb-1 pt-0 text-center font-pencil text-5xl leading-none outline-none placeholder:text-ink/30 focus:border-solid";
+const SIGN_BUTTON = "paper paper-button hidden px-5 py-2 text-lg leading-none pointer-coarse:block";
+const flipSign = (x: string) => (x.startsWith("-") ? x.slice(1) : `-${x.replace(/^\+/, "")}`);
+
+/**
+ * Quick add, once the cards have gone: the hand's total, then the count from the start. The total is typed and then
+ * called hard or soft, which moves on to the count. It's kept as "h16" or "s18", so a pause doesn't lose the place.
+ */
+function RecallView({ q, s, disabled, wrong, inputs, setInputs, onAnswer }: {
+  q: RecallQ;
+  s: Settings;
+  disabled: boolean;
+  wrong: boolean;
+  inputs: [string, string];
+  setInputs: (v: [string, string]) => void;
+  onAnswer: (a: Answer) => void;
+}) {
+  const field = useRef<HTMLInputElement>(null);
+  const [total, count] = inputs;
+  const called = /^[hs]/.test(total);
+  const [nudge, setNudge] = useState(false);
+  useEffect(() => {
+    if (!disabled) field.current?.focus();
+  }, [disabled, called]);
+
+  const call = (kind: "h" | "s") => {
+    if (total) setInputs([kind + total, ""]);
+    field.current?.focus();
+  };
+  const submit = () => {
+    if (!called) return setNudge(!!total);
+    const n = parseFloat(count);
+    if (Number.isNaN(n)) return field.current?.focus();
+    onAnswer({ total: Number(total.slice(1)), soft: total[0] === "s", count: n });
+  };
+
+  return (
+    <form
+      className="paper edge-2 flex flex-col items-center gap-4 px-10 py-7 low:gap-2.5 low:py-4 short:py-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit();
+      }}
+    >
+      <div className="text-center">
+        <div className="font-cut text-3xl leading-tight">{called ? "What was the count?" : "What did the hand add up to?"}</div>
+        <div className="mt-1 text-sm text-ink/75">{called ? `You said ${total[0] === "s" ? "soft" : "hard"} ${total.slice(1)}` : nudge ? "Now pick hard or soft" : "Type the total, then pick hard or soft"}</div>
+      </div>
+      {wrong && (
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {q.hand.map((c, i) => (
+            <PlayingCard key={i} size="sm" card={c} fourColor={s.fourColor} />
+          ))}
+        </div>
+      )}
+      {/* One field for both, so a phone's keyboard stays up in between. */}
+      <input
+        ref={field}
+        value={called ? count : total}
+        disabled={disabled}
+        inputMode="decimal"
+        autoComplete="off"
+        aria-label={called ? "Count" : "Hand total"}
+        onChange={(e) => {
+          const v = e.target.value;
+          if (called) return setInputs([total, v.replace(/[^0-9.+-]/g, "")]);
+          const digits = v.replace(/\D/g, "").slice(0, 2);
+          const letter = v.match(/[hs]/i)?.[0].toLowerCase() ?? "";
+          setInputs([digits && letter + digits, ""]);
+        }}
+        className={NUMBER_INPUT}
+        placeholder="0"
+      />
+      {!disabled && !called && (
+        <div className="flex gap-3">
+          {(
+            [
+              ["h", "Hard", "var(--color-cut-blue)"],
+              ["s", "Soft", "var(--color-cut-yellow)"],
+            ] as const
+          ).map(([kind, name, sheet]) => (
+            <button
+              key={kind}
+              type="button"
+              disabled={!total}
+              onPointerDown={(e) => e.preventDefault()}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => call(kind)}
+              style={{ "--sheet": sheet } as React.CSSProperties}
+              className="paper paper-button construction even:edge-3 flex flex-col items-center px-6 py-2 font-cut text-xl leading-none pointer-coarse:px-8 pointer-coarse:py-3"
+            >
+              {name}
+              {s.keyHints && <kbd className="mt-1 border border-current/50 px-1.5 font-sans text-[0.625rem] leading-tight pointer-coarse:hidden">{kind.toUpperCase()}</kbd>}
+            </button>
+          ))}
+        </div>
+      )}
+      {!disabled && called && (
+        <>
+          <button type="button" onPointerDown={(e) => e.preventDefault()} onMouseDown={(e) => e.preventDefault()} onClick={() => setInputs([total, flipSign(count)])} className={SIGN_BUTTON}>
+            + / −
+          </button>
+          <button className="paper paper-button construction edge-3 flex items-center gap-2 px-6 py-2 font-cut text-xl leading-none [--sheet:var(--color-cut-yellow)] pointer-coarse:px-8 pointer-coarse:py-3">
+            Submit <CornerDownLeft size="0.8125rem" />
+          </button>
+        </>
+      )}
+    </form>
+  );
+}
 
 /** Side-on discard tray: the stack's height is all you get, plus a one-deck stack for scale. */
 function DiscardTray({ tray, decks, reveal, height }: { tray: Tray; decks: number; reveal: boolean; /** any CSS length */ height: string }) {
@@ -1500,50 +1704,6 @@ function CardRow({ n, children }: { n: number; children: ReactNode }) {
   );
 }
 
-/** EV duel: two spots, tap the one worth more. Feedback shows each spot's best play and EV. */
-function DuelView({ q, s, phase, onAnswer }: { q: DuelQ; s: Settings; phase: Phase; onAnswer: (a: Answer) => void }) {
-  const reveal = phase === "feedback";
-  const spot = (x: DuelSpot, i: 0 | 1) => (
-    <button
-      key={i}
-      disabled={phase !== "answer"}
-      onClick={() => onAnswer(i)}
-      style={{ "--sheet": reveal ? (q.answer === i ? "var(--color-cut-green)" : "#cfc8b8") : "var(--color-sheet)" } as React.CSSProperties}
-      className={`paper paper-button disabled:opacity-100! construction flex flex-col items-center gap-3 px-3 py-4 @xl/stage:px-6 short:py-2 ${i ? "edge-3" : "edge-2"}`}
-    >
-      <PlayingCard card={x.dealer} fourColor={s.fourColor} />
-      <div className="flex gap-1.5">
-        {x.hand.map((c, j) => (
-          <PlayingCard key={j} card={c} fourColor={s.fourColor} />
-        ))}
-      </div>
-      <div className="h-9 text-center text-xs tabular-nums">
-        {reveal ? (
-          <>
-            <div>{ACTION_LABEL[x.play]}</div>
-            <div className="font-pencil text-2xl leading-none">{fmtEv(x.ev)}</div>
-          </>
-        ) : (
-          s.keyHints && <kbd className="border border-ink/50 px-1.5 font-sans pointer-coarse:hidden">{i + 1}</kbd>
-        )}
-      </div>
-    </button>
-  );
-  return (
-    <div className="duel-cards flex flex-col items-center gap-5 short:gap-2">
-      <div className="paper edge-4 px-6 py-2 text-center">
-        <div className="font-cut text-3xl leading-tight">Which spot is worth more?</div>
-        <div className="mt-1 text-sm text-ink/75">Both played perfectly, neutral count</div>
-      </div>
-      <div className="flex items-center justify-center gap-2 @xl/stage:gap-5">
-        {spot(q.spots[0], 0)}
-        <CutWord text="or" className="hidden text-4xl @xl/stage:block" />
-        {spot(q.spots[1], 1)}
-      </div>
-    </div>
-  );
-}
-
 function Home({
   s,
   setSettings,
@@ -1567,14 +1727,10 @@ function Home({
 }) {
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setSettings({ ...s, [k]: v });
   const training = s.sessionType === "training";
-  const handsMatter = training && (s.train.strategy || s.train.deviations);
+  const handsMatter = s.train.strategy || s.train.deviations;
   const bankrollMode = s.scoreMode === "bankroll";
-  // Dealing style only applies to training; bankroll training is always dealt naturally.
-  const dealingOpen = training && !bankrollMode;
   // The counting system only changes anything when cards are being counted.
-  // Hands are only played out (so there's more to decide) in training and bankroll sessions.
-  const playOpen = (training || bankrollMode) && handsMatter;
-  const countingOpen = training ? s.train.count || s.train.bet || s.train.deviations : s.exercise === "flash";
+  const countingOpen = s.train.count || s.train.bet || s.train.deviations;
   const preset = matchPreset(s);
   const [allPresets, setAllPresets] = useState(false);
   const label = "mb-2 whitespace-nowrap text-sm font-semibold";
@@ -1599,14 +1755,23 @@ function Home({
 
   return (
     <div ref={root} className="[container:home/size] relative flex min-h-0 flex-1 flex-col">
-      <header className="flex shrink-0 justify-end px-4 pt-3 @md:px-5">
-        <div data-depth="14"><div className="paper edge-2 flex gap-1 px-2">
+      <header className="flex shrink-0 items-start px-4 pt-3 @md:px-5">
+        {/* Only the desktop app can close itself; on the website there's the tab. */}
+        {isTauri() && (
+          <div data-depth="14">
+            <button onClick={() => void invoke("quit")} className="paper paper-button edge-3 px-4 py-2 text-sm">
+              Quit
+            </button>
+          </div>
+        )}
+        <div data-depth="14" className="ml-auto"><div className="paper edge-2 flex gap-1 px-2">
           <IconButton onClick={onStats} title="Stats and session reviews">
             <BarChart3 size="1rem" />
           </IconButton>
           <IconButton onClick={onCharts} title="Charts (C)">
             <TableProperties size="1rem" />
           </IconButton>
+          <MuteButton s={s} onClick={() => setSettings(toggleMute(s))} />
           <IconButton onClick={onSettings} title="Settings">
             <SettingsIcon size="1rem" />
           </IconButton>
@@ -1626,7 +1791,7 @@ function Home({
         <div data-depth="16">
         <div data-sheet>
         {/* A spiral notebook with a tabbed section each for training and drills. */}
-        <div data-pad className="relative isolate">
+        <div data-pad className="flat-paper relative isolate">
         <div className="absolute inset-0 -z-20 -mr-1.5 -mb-1.5 mt-9 -ml-1"><div className="backing corrugated [--edge:var(--cut-1)]" /></div>
         {[0, 1].map((i) => (
           <div key={i} data-under className={`absolute inset-0 -z-10 mt-10 ${i ? "-rotate-[0.3deg]" : "rotate-[0.5deg]"}`}>
@@ -1661,33 +1826,25 @@ function Home({
             );
           })}
         </div>
-        <div className="relative isolate flex flex-col gap-6 pb-6 pl-12 pr-4 pt-7 @md:pl-14 @md:pr-5">
+        <div className="relative isolate grid pb-6 pl-12 pr-4 pt-7 @md:pl-14 @md:pr-5">
         <div className={`backing lined [--edge:var(--cut-2)] ${training ? "" : "[--sheet:#eaf1f5]"}`} />
         {/* The margin. */}
         <div className="pointer-events-none absolute inset-y-0.5 left-10 -z-1 w-[0.06rem] bg-[rgb(200_70_60/0.45)] @md:left-11" aria-hidden />
 
+        {/* Both sections share one grid cell, so the page stays the same length when it's turned. */}
+        <div className={`@container flex min-w-0 flex-col gap-6 [grid-area:1/1] ${training ? "invisible" : ""}`} inert={training}>
+          <DrillPage s={s} set={set} setSettings={setSettings} />
+        </div>
+        <div className={`flex min-w-0 flex-col gap-6 [grid-area:1/1] ${training ? "" : "invisible"}`} inert={!training}>
         <div className="space-y-6">
-          {/* Both panels share one grid cell so switching never changes the page height. */}
-          <div className="grid">
-            <div className={`[grid-area:1/1] ${training ? "" : "invisible"}`} aria-hidden={!training}>
-              <div className={label}>Train</div>
-              <div className="flex flex-wrap gap-2">
-                {TRAIN_ASPECTS.map((a) => (
-                  <Chip key={a.id} active={s.train[a.id]} onClick={() => set("train", { ...s.train, [a.id]: !s.train[a.id] })}>
-                    {a.label}
-                  </Chip>
-                ))}
-              </div>
-            </div>
-            <div className={`[grid-area:1/1] ${training ? "invisible" : ""}`} aria-hidden={training}>
-              <div className={label}>Drill</div>
-              <div className="flex flex-wrap gap-2">
-                {EXERCISES.map((e) => (
-                  <Chip key={e.id} active={s.exercise === e.id} onClick={() => set("exercise", e.id)}>
-                    {e.label}
-                  </Chip>
-                ))}
-              </div>
+          <div>
+            <div className={label}>Train</div>
+            <div className="flex flex-wrap gap-2">
+              {TRAIN_ASPECTS.map((a) => (
+                <Chip key={a.id} active={s.train[a.id]} onClick={() => set("train", { ...s.train, [a.id]: !s.train[a.id] })}>
+                  {a.label}
+                </Chip>
+              ))}
             </div>
           </div>
 
@@ -1744,61 +1901,26 @@ function Home({
           </div>
         </div>
 
-        {/* One label column; rows that don't apply dim rather than disappear, so nothing shifts. */}
-        <div className="grid items-center justify-start justify-items-start gap-x-3 gap-y-1 border-t border-dashed border-ink/40 pt-5 text-sm *:even:mb-2 @md:grid-cols-[6rem_auto] @md:gap-y-1.5 @md:*:even:mb-0">
-          <span className="font-semibold">Session</span>
-          <Segmented
-            value={s.sessionMode === "endless" ? "endless" : s.sessionMode === "timed" ? `t${s.sessionMinutes}` : `q${s.sessionQuestions}`}
-            onChange={(v) => {
-              if (v === "endless") setSettings({ ...s, sessionMode: "endless" });
-              else if (v.startsWith("t")) setSettings({ ...s, sessionMode: "timed", sessionMinutes: Number(v.slice(1)) });
-              else setSettings({ ...s, sessionMode: "questions", sessionQuestions: Number(v.slice(1)) });
-            }}
-            options={[
-              { value: "endless", label: "Endless" },
-              { value: "t2", label: "2m" },
-              { value: "t5", label: "5m" },
-              { value: "t10", label: "10m" },
-              { value: "q25", label: "25" },
-              { value: "q50", label: "50" },
-              { value: "q100", label: "100" },
-            ]}
-          />
-
-          <span className="font-semibold">Per hand</span>
-          <Segmented
-            value={s.decisionLimit}
-            onChange={(v) => set("decisionLimit", v)}
-            options={[0, 2, 3, 5, 10].map((n) => ({ value: n, label: n === 0 ? "Off" : `${n}s` }))}
-          />
-
-          <span className="font-semibold">Score</span>
-          <Segmented
-            value={s.scoreMode}
-            // Points is about drilling the best decisions, so it starts on targeted hands;
-            // bankroll is about results, so its cards are always dealt naturally.
-            onChange={(v) => setSettings({ ...s, scoreMode: v, dealing: v === "points" ? "targeted" : "natural" })}
-            options={[
-              { value: "points", label: "Points" },
-              { value: "bankroll", label: "Bankroll" },
-            ]}
-          />
-
-          <span className={`font-semibold transition-opacity ${bankrollMode ? "" : "opacity-40"}`}>Bankroll</span>
-          <div className={`transition-opacity ${bankrollMode ? "" : "pointer-events-none opacity-30"}`} aria-disabled={!bankrollMode}>
+        {/* Rows that don't apply dim rather than disappear, so nothing shifts. */}
+        <OptionGrid>
+          <SessionRow s={s} setSettings={setSettings} />
+          <LimitRow s={s} set={set} label="Per hand" />
+          <OptionRow label="Score">
             <Segmented
-              value={s.bankroll}
-              onChange={(v) => set("bankroll", v)}
-              options={[100, 200, 500, 1000].map((n) => ({ value: n, label: fmtMoney(n) }))}
+              value={s.scoreMode}
+              // Points is about drilling the best decisions, so it starts on targeted hands;
+              // bankroll is about results, so its cards are always dealt naturally.
+              onChange={(v) => setSettings({ ...s, scoreMode: v, dealing: v === "points" ? "targeted" : "natural" })}
+              options={[
+                { value: "points", label: "Points" },
+                { value: "bankroll", label: "Bankroll" },
+              ]}
             />
-          </div>
-
-          <span className={`font-semibold transition-opacity ${dealingOpen ? "" : "opacity-40"}`}>Dealing</span>
-          <div
-            className={`transition-opacity ${dealingOpen ? "" : "pointer-events-none opacity-30"}`}
-            aria-disabled={!dealingOpen}
-            title={bankrollMode ? "Bankroll sessions are always dealt naturally" : undefined}
-          >
+          </OptionRow>
+          <OptionRow label="Bankroll" open={bankrollMode}>
+            <Segmented value={s.bankroll} onChange={(v) => set("bankroll", v)} options={[100, 200, 500, 1000].map((n) => ({ value: n, label: fmtMoney(n) }))} />
+          </OptionRow>
+          <OptionRow label="Dealing" open={!bankrollMode} title={bankrollMode ? "Bankroll sessions are always dealt naturally" : undefined}>
             <Segmented
               value={bankrollMode ? "natural" : s.dealing}
               onChange={(v) => set("dealing", v)}
@@ -1807,14 +1929,8 @@ function Home({
                 { value: "natural", label: "Natural", title: "Deals straight from the shoe like a real table, so some rounds need no decision" },
               ]}
             />
-          </div>
-
-          <span className={`font-semibold transition-opacity ${playOpen ? "" : "opacity-40"}`}>Decisions</span>
-          <div
-            className={`transition-opacity ${playOpen ? "" : "pointer-events-none opacity-30"}`}
-            aria-disabled={!playOpen}
-            title={playOpen ? undefined : "Hands are played out in training and bankroll sessions"}
-          >
+          </OptionRow>
+          <OptionRow label="Decisions" open={handsMatter} title={handsMatter ? undefined : "Only used when hands are being played"}>
             <Segmented
               value={s.playThrough ? "all" : "first"}
               onChange={(v) => set("playThrough", v === "all")}
@@ -1823,26 +1939,12 @@ function Home({
                 { value: "all", label: "Whole hand", title: "Make every decision: each hit, and each hand after a split" },
               ]}
             />
-          </div>
-
-          <span className={`font-semibold transition-opacity ${countingOpen ? "" : "opacity-40"}`}>Counting</span>
-          <div
-            className={`transition-opacity ${countingOpen ? "" : "pointer-events-none opacity-30"}`}
-            aria-disabled={!countingOpen}
-            title={countingOpen ? undefined : "Only used when cards are being counted"}
-          >
-            <Segmented
-              value={s.system}
-              onChange={(v) => set("system", v)}
-              options={(Object.keys(SYSTEMS) as SystemId[]).map((id) => ({
-                value: id,
-                label: SYSTEM_SHORT[id] ?? SYSTEMS[id].name,
-                title: `${SYSTEMS[id].name}${SYSTEMS[id].balanced ? "" : " (unbalanced)"}`,
-              }))}
-            />
-          </div>
+          </OptionRow>
+          <OptionRow label="Counting" open={countingOpen} title={countingOpen ? undefined : "Only used when cards are being counted"}>
+            <SystemRow s={s} set={set} />
+          </OptionRow>
+        </OptionGrid>
         </div>
-
         </div>
         </div>
         </div>
@@ -2034,8 +2136,7 @@ function Summary({
 }) {
   const avg = stats.times.length ? stats.times.reduce((a, b) => a + b, 0) / stats.times.length : 0;
   const cats = Object.entries(stats.byCat) as [Category, { c: number; t: number }][];
-  const costed = stats.mistakes.some((m) => m.evLoss !== undefined);
-  const bankroll = s.scoreMode === "bankroll";
+  const bankroll = scoringOf(s) === "bankroll";
   const net = stats.bank - s.bankroll;
   const heading = bankroll ? (stats.bank < s.unit ? "Busted" : net >= 0 ? "Walked away up" : "Walked away down") : stats.score >= best && stats.score > 0 ? "New best" : "Session complete";
   const good = bankroll ? net >= 0 : stats.score >= best && stats.score > 0;
@@ -2098,26 +2199,7 @@ function Summary({
             <div className="border-t-2 border-dashed border-ink/45 pt-4">
               <div className="mb-1 font-semibold">Mistakes</div>
               <div className="-mr-2 max-h-52 overflow-y-auto pr-2">
-                <table className="w-full text-left text-xs [&_td]:py-1 [&_td]:align-baseline [&_td:not(:last-child)]:pr-3 [&_th:not(:last-child)]:pr-3">
-                  <thead className="text-ink/75 [&_th]:pb-1 [&_th]:font-normal">
-                    <tr>
-                      <th>Situation</th>
-                      <th>You</th>
-                      <th>Correct</th>
-                      {costed && <th className="text-right">EV lost</th>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {stats.mistakes.map((m, i) => (
-                      <tr key={i} title={m.explain}>
-                        <td>{m.situation}</td>
-                        <td className="text-neg">{m.given}</td>
-                        <td className="font-semibold text-pos">{m.correct}</td>
-                        {costed && <td className="whitespace-nowrap text-right font-pencil text-base leading-none">{m.evLoss === undefined ? "" : fmtUnits(m.evLoss)}</td>}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <MistakeTable rows={stats.mistakes.map((m, i) => ({ key: i, situation: m.situation, given: m.given, correct: m.correct, ev: m.evLoss, title: m.explain }))} />
               </div>
             </div>
           )}

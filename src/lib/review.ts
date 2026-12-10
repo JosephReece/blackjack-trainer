@@ -1,6 +1,6 @@
 import { upValue } from "./cards";
-import type { Answer, Category, Question } from "./engine";
-import { fmtSigned } from "./engine";
+import type { Answer, Category, Question, Recall } from "./engine";
+import { fmtSigned, fmtTotal } from "./engine";
 import { compositionFor } from "./ev";
 import { evsFor } from "./evDeviations";
 import { rulesOf } from "./settings";
@@ -75,9 +75,11 @@ export function assessMistake(q: Question, a: Answer | null, given: string, corr
     return { ...base, situation: `Bet at TC ${fmtSigned(q.tc)}`, tc: q.tc, evLoss, note };
   }
 
-  if (q.kind === "duel") {
-    const [x, y] = q.spots;
-    return { ...base, situation: `${handLabel(x.hand)} v ${upLabel(upValue(x.dealer))} or ${handLabel(y.hand)} v ${upLabel(upValue(y.dealer))}` };
+  if (q.kind === "recall") {
+    const r = a as Recall | null;
+    const off = r ? r.count - q.answer.count : 0;
+    const wrong = r ? [r.total !== q.answer.total || r.soft !== q.answer.soft ? "wrong total" : "", off ? `count off by ${fmtSigned(off)}` : ""] : [];
+    return { ...base, situation: `${fmtTotal(q.answer)}, holding ${fmtSigned(q.answer.count)}`.replace(/^./, (x) => x.toUpperCase()), note: wrong.filter(Boolean).join(", ") || undefined };
   }
 
   if (q.tray) {
@@ -115,6 +117,7 @@ export type ErrorType =
   | "Running count"
   | "True count"
   | "Deck estimation"
+  | "Quick add"
   | "Spot value"
   | "Too slow";
 
@@ -125,6 +128,7 @@ export function errorType(m: MistakeRecord): ErrorType {
   if (m.cat === "count" || m.cat === "countcheck") return "Running count";
   if (m.cat === "truecount") return "True count";
   if (m.cat === "decks") return "Deck estimation";
+  if (m.cat === "add") return "Quick add";
   if (m.cat === "duel") return "Spot value";
   if (m.cat === "deviations") return "Deviation";
   const { ga, ca } = m;

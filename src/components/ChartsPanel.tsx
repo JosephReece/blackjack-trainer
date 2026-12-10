@@ -192,7 +192,7 @@ export function ChartsPanel({
       <div className="absolute inset-0 animate-in bg-[#2b1e0a]/45" />
       <div
         ref={leaflet}
-        className="@container relative isolate flex max-h-full w-full max-w-3xl flex-col text-ink"
+        className="flat-paper @container relative isolate flex max-h-full w-full max-w-3xl flex-col text-ink"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="backing [--edge:var(--cut-4)]" />

@@ -8,7 +8,7 @@ import { CARD_BACKS, FELTS, BackPattern, CardBack, CardFace, Felt, feltVars } fr
 import { CardLookContext, PlayingCard } from "./PlayingCard";
 import { sfx } from "@/lib/sound";
 import { SYSTEMS, SystemId, ROUNDING_LABEL, Rounding } from "@/lib/counting";
-import { BET_PRESETS, DEFAULT_SETTINGS, EXERCISES, HAND_TYPES, Settings, TRAIN_ASPECTS, fmtEdge, houseEdge, matchBetPreset } from "@/lib/settings";
+import { BET_PRESETS, DEFAULT_SETTINGS, EXERCISES, HAND_TYPES, Settings, TRAIN_ASPECTS, fmtEdge, heard, houseEdge, matchBetPreset, scoringOf, switchSound } from "@/lib/settings";
 import { Chip, Row, Section, Segmented, Stepper, Toggle } from "./controls";
 import { PlayColorPicker } from "./PlayColors";
 import { RuleRows } from "./RuleRows";
@@ -23,6 +23,7 @@ export function SettingsPanel({
   onClose,
   onResetSession,
   onClearHistory,
+  onCredits,
   inSession,
   uiScale,
   onUiScale,
@@ -35,10 +36,12 @@ export function SettingsPanel({
   onClose: () => void;
   onResetSession: () => void;
   onClearHistory: () => void;
+  onCredits: () => void;
   inSession: boolean;
 }) {
   const [clearArmed, setClearArmed] = useState(false);
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => onChange({ ...s, [k]: v });
+  const on = heard(s);
   const balanced = SYSTEMS[s.system].balanced;
 
   const sheet = useRef<HTMLElement>(null);
@@ -162,9 +165,6 @@ export function SettingsPanel({
                 <Stepper value={s.devMax} min={Math.max(0, s.devMin)} max={8} onChange={(v) => set("devMax", v)} format={(v) => (v > 0 ? `+${v}` : String(v))} />
               </div>
             </Row>
-            <Row label="True count range" hint="± around each index">
-              <Stepper value={s.tcSpread} min={1} max={6} onChange={(v) => set("tcSpread", v)} format={(v) => `±${v}`} />
-            </Row>
           </Section>
 
           <Section title="Counting">
@@ -200,6 +200,9 @@ export function SettingsPanel({
                 ]}
               />
             </Row>
+            <Row label="Decks in drills" hint="Training uses the house rules">
+              <Segmented value={s.drillDecks} onChange={(v) => set("drillDecks", v)} options={[1, 2, 4, 6, 8].map((n) => ({ value: n, label: String(n) }))} />
+            </Row>
             <Row label="Cards per card flash">
               <Stepper value={s.flashCards} min={3} max={52} onChange={(v) => set("flashCards", v)} />
             </Row>
@@ -208,6 +211,12 @@ export function SettingsPanel({
             </Row>
             <Row label="Cards at once">
               <Segmented value={s.flashGroup} onChange={(v) => set("flashGroup", v)} options={[1, 2, 3, 4].map((n) => ({ value: n, label: String(n) }))} />
+            </Row>
+            <Row label="Quick add cards" hint="The most in a hand">
+              <Stepper value={Math.min(6, s.addCards)} min={2} max={6} onChange={(v) => set("addCards", v)} />
+            </Row>
+            <Row label="Quick add speed" hint="How long the cards show when Time per decision is off">
+              <Stepper value={s.addTime} min={300} max={6000} step={100} onChange={(v) => set("addTime", v)} format={(v) => `${(v / 1000).toFixed(1)}s`} />
             </Row>
             <Row label="Continuous shoe" hint="Card flash count carries over between rounds">
               <Toggle value={s.countContinuous} onChange={(v) => set("countContinuous", v)} />
@@ -279,22 +288,26 @@ export function SettingsPanel({
           <Section
             title="Scoring"
             note={
-              s.scoreMode === "points"
+              s.sessionType === "exercise"
+                ? "Drills are always scored in points. Your choice here is for training."
+                : s.scoreMode === "points"
                 ? "Points reward speed and streaks and are tracked over time."
                 : "Hands are dealt out with your choices; bet-spread answers set the wager and count mistakes cost one unit. The session ends if you go broke."
             }
           >
             <Row label="Mode">
-              <Segmented
-                value={s.scoreMode}
-                onChange={(v) => onChange({ ...s, scoreMode: v, dealing: v === "points" ? "targeted" : "natural" })}
-                options={[
-                  { value: "points", label: "Points" },
-                  { value: "bankroll", label: "Bankroll" },
-                ]}
-              />
+              <div className={s.sessionType === "exercise" ? "pointer-events-none opacity-40" : ""}>
+                <Segmented
+                  value={scoringOf(s)}
+                  onChange={(v) => onChange({ ...s, scoreMode: v, dealing: v === "points" ? "targeted" : "natural" })}
+                  options={[
+                    { value: "points", label: "Points" },
+                    { value: "bankroll", label: "Bankroll" },
+                  ]}
+                />
+              </div>
             </Row>
-            {s.scoreMode === "bankroll" && (
+            {scoringOf(s) === "bankroll" && (
               <Row label="Starting bankroll" hint={`Unit size $${s.unit} (set in Bet spread)`}>
                 <Stepper value={s.bankroll} min={50} max={50000} step={50} onChange={(v) => set("bankroll", v)} format={(v) => `$${v.toLocaleString()}`} />
               </Row>
@@ -366,29 +379,21 @@ export function SettingsPanel({
             </Row>
           </Section>
 
-          <Section title="Sound & animation" note="Press M during a session to mute or unmute.">
-            <Row label="Sound effects">
-              <Toggle value={s.sound} onChange={(v) => set("sound", v)} />
+          <Section title="Sound & animation" note="Press M to mute or unmute everything.">
+            <Row label="Music">
+              <Toggle value={on.music} onChange={(v) => onChange(switchSound(s, "music", v))} />
             </Row>
-            <Row label="Volume">
-              <div className="flex items-center gap-2">
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={5}
-                  value={s.volume}
-                  disabled={!s.sound}
-                  onChange={(e) => set("volume", Number(e.target.value))}
-                  onPointerUp={() => sfx.play("page")}
-                  className="w-28 accent-ink disabled:opacity-30"
-                  aria-label="Volume"
-                />
-                <span className="w-8 text-right text-xs tabular-nums text-ink/80">{s.volume}</span>
-              </div>
+            <Row label="Music volume">
+              <VolumeSlider label="Music volume" value={s.musicVolume} disabled={!on.music} onChange={(v) => set("musicVolume", v)} />
+            </Row>
+            <Row label="Sound effects">
+              <Toggle value={on.sound} onChange={(v) => onChange(switchSound(s, "sound", v))} />
+            </Row>
+            <Row label="Effects volume">
+              <VolumeSlider label="Effects volume" value={s.volume} disabled={!on.sound} onChange={(v) => set("volume", v)} onDone={() => sfx.play("page")} />
             </Row>
             <Row label="Table noises" hint="Draughts, chips and paper shifting on the home page">
-              <Toggle value={s.ambience} disabled={!s.sound} onChange={(v) => set("ambience", v)} />
+              <Toggle value={s.ambience} disabled={!on.sound} onChange={(v) => set("ambience", v)} />
             </Row>
             <Row label="Animations">
               <Segmented
@@ -474,6 +479,21 @@ export function SettingsPanel({
             </Row>
           </Section>
 
+          <Section title="Developer tools">
+            <Row label="Framerate graphs" hint="A panel you can drag around, showing how smoothly the app is drawing">
+              <Toggle value={s.frameGraph} onChange={(v) => set("frameGraph", v)} />
+            </Row>
+          </Section>
+
+          {/* Leaving for the credits would end a session. */}
+          {!inSession && (
+            <Section title="About">
+              <button onClick={onCredits} className="paper paper-button px-3 py-1.5 text-xs">
+                Credits
+              </button>
+            </Section>
+          )}
+
           <Section title="Reset">
             <div className="flex flex-wrap gap-2">
               {inSession && (
@@ -500,6 +520,26 @@ export function SettingsPanel({
           </Section>
         </div>
       </aside>
+    </div>
+  );
+}
+
+function VolumeSlider({ label, value, disabled, onChange, onDone }: { label: string; value: number; disabled: boolean; onChange: (v: number) => void; onDone?: () => void }) {
+  return (
+    <div className="flex items-center gap-2">
+      <input
+        type="range"
+        min={0}
+        max={100}
+        step={5}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(Number(e.target.value))}
+        onPointerUp={onDone}
+        className="w-28 accent-ink disabled:opacity-30"
+        aria-label={label}
+      />
+      <span className="w-8 text-right text-xs tabular-nums text-ink/80">{value}</span>
     </div>
   );
 }

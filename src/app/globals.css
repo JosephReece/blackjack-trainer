@@ -123,6 +123,15 @@ input {
   --sheet: var(--color-kraft);
 }
 
+/* A whole window of it: broad, soft ridges, with light falling from the top left. */
+.cardboard {
+  background:
+    radial-gradient(120% 120% at 20% 0%, rgb(255 244 220 / 0.2), transparent 55%, rgb(43 30 10 / 0.16)),
+    repeating-linear-gradient(90deg, rgb(43 30 10 / 0.13) 0, transparent 0.3rem 0.45rem, rgb(255 244 220 / 0.17) 0.68rem, transparent 0.9rem 1rem, rgb(43 30 10 / 0.13) 1.2rem),
+    var(--grain),
+    #bd9467;
+}
+
 /* The wire down the side of a spiral notebook, one loop to a hole. */
 .spiral {
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 28'%3E%3Cellipse cx='31' cy='15' rx='4.2' ry='4' fill='%23453a2c'/%3E%3Cpath d='M31 15.500C27 4 5 4 4 12.500C3.500 18 9 19.500 12 18.500' fill='none' stroke='%232b1e0a' stroke-opacity='.3' stroke-width='3' transform='translate(1 2)'/%3E%3Cpath d='M31 14.500C27 3 5 3 4 11.500C3.500 17 9 18.500 12 17.500' fill='none' stroke='%237f7d79' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M28.500 10C22 3.800 6 4.300 4.300 10.500' fill='none' stroke='%23e6e4df' stroke-width='1' stroke-linecap='round'/%3E%3C/svg%3E") 0 0 / 2.5rem 1.75rem repeat-y;
@@ -171,7 +180,18 @@ input {
   clip-path: var(--edge, var(--cut-1));
 }
 
-/* Copies of a page while it's being turned or folded: shadows inside it are left out, as they'd be redrawn every frame. */
+/* The notebook and the charts leaflet lie flat: nothing on them casts a shadow, still or moving. Plain paper gets a
+   tint instead, or it couldn't be told from the sheet it's on. */
+.flat-paper :is(.paper, .backing) {
+  filter: none;
+}
+@layer components {
+  .flat-paper .paper {
+    --sheet: #e6e0d0;
+  }
+}
+
+/* Copies of a page while it's being turned or folded. */
 .in-flight,
 .in-flight * {
   filter: none !important;
@@ -316,8 +336,18 @@ html {
   }
 }
 
+/* Room for the alarm clock beside the cards; otherwise the time left is a bar along the top. */
+@custom-variant clocked {
+  @container timing (min-width: 52rem) and (min-height: 34rem) {
+    @slot;
+  }
+}
+
 .stage {
   container: stage / size;
+}
+.timing {
+  container: timing / size;
 }
 
 /* Set per hand: --hands, --cols / --rows (the grid they fall into when narrow),
@@ -376,19 +406,15 @@ html {
 .flash-cards {
   --card-w: min((100cqw - 2rem) / var(--n), (100cqh - 12rem) / 1.4, 13rem);
 }
+/* Clear of the alarm clock, which is off to the right, so it's kept clear on both sides. */
+@container stage (min-width: 50rem) {
+  .flash-cards[data-clock] {
+    --card-w: min((100cqw - 30rem) / var(--n), (100cqh - 12rem) / 1.4, 13rem);
+  }
+}
 @container stage (max-height: 30rem) and (min-width: 28rem) {
   .flash-cards {
     --card-w: min((100cqw - 16rem) / var(--n), (100cqh - 5rem) / 1.4);
-  }
-}
-
-/* EV duel: two spots of two cards, always side by side. */
-.duel-cards {
-  --card-w: clamp(2.5rem, min((100cqw - 7rem) / 4.2, (100cqh - 21.5rem) / 2.8), 8rem);
-}
-@container stage (max-height: 30rem) and (min-width: 28rem) {
-  .duel-cards {
-    --card-w: clamp(2.25rem, min((100cqw - 26rem) / 4.2, (100cqh - 11.5rem) / 2.8), 8rem);
   }
 }
 

@@ -9,7 +9,7 @@
 
 export type SoundName =
   | "card" | "flip" | "sweep" | "shuffle" | "page" | "tear" | "crumple" | "pencil" | "snip"
-  | "stamp" | "punch" | "print" | "chip" | "chips" | "correct" | "wrong" | "win" | "click" | "breeze" | "touch";
+  | "stamp" | "punch" | "print" | "chip" | "chips" | "correct" | "wrong" | "win" | "click" | "breeze" | "touch" | "tick" | "alarm";
 
 interface Rustle {
   /** seconds */
@@ -189,6 +189,14 @@ class SoundFx {
         break;
       case "touch":
         this.rustle(t, { dur: 0.06, gain: 0.35, freq: r(1900, 3000), to: 3600, attack: 0.4, crisp: 0.5 });
+        break;
+      case "tick":
+        this.thud(t, 900, 0.018, 0.16);
+        this.rustle(t, { dur: 0.02, gain: 0.25, freq: 3600, crisp: 0.7, rate: 1.6 });
+        break;
+      case "alarm":
+        // The hammer going back and forth between two little bells.
+        for (let i = 0; i < 12; i++) this.pluck(t + i * 0.052, i % 2 ? 2217 : 1865, 0.07);
         break;
       case "click":
         this.rustle(t, { dur: 0.035, gain: 0.35, freq: 2900, crisp: 0.7, rate: 1.5 });

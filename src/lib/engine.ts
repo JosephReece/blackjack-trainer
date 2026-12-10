@@ -1,11 +1,12 @@
 import { Card, Shoe, cardOfValue, handTotal, isPair, pick, randInt, upValue, value } from "./cards";
 import { SYSTEMS, estimateDecks, initialCount, roundTc, tag } from "./counting";
-import { INSURANCE_INDEX, IndexPlay, PlayLimits, bestPlay, closePlays, correctPlay, describeIndex, evsFor, indexPlays } from "./evDeviations";
-import { rulesOf } from "./settings";
+import { INSURANCE_INDEX, IndexPlay, PlayLimits, closePlays, correctPlay, describeIndex, indexPlays } from "./evDeviations";
+import { rulesOf, decksOf, scoringOf } from "./settings";
 import type { HandType, Settings } from "./settings";
 import { ACTION_LABEL, Action, Rules, allowedFor, doubleAllowed, handLabel, upLabel } from "./strategy";
 
-export type Category = HandType | "deviations" | "bet" | "count" | "truecount" | "insurance" | "countcheck" | "decks" | "duel";
+/** "duel" is a drill that has gone, but old sessions still have it. */
+export type Category = HandType | "deviations" | "bet" | "count" | "truecount" | "insurance" | "countcheck" | "decks" | "add" | "duel";
 
 interface Base {
   id: number;
@@ -88,23 +89,21 @@ export interface NumberQ extends Base {
   explain: string;
 }
 
-/** One side of an EV duel: a hand against an upcard, played perfectly. */
-export interface DuelSpot {
+/** Quick add: remember a count, total a hand, then recall the count. */
+export interface RecallQ extends Base {
+  kind: "recall";
   hand: Card[];
-  dealer: Card;
-  play: Action;
-  ev: number;
-}
-
-export interface DuelQ extends Base {
-  kind: "duel";
-  spots: [DuelSpot, DuelSpot];
-  /** index of the spot worth more */
-  answer: 0 | 1;
+  answer: Recall;
   explain: string;
 }
 
-export type Question = PlayQ | InsuranceQ | BetQ | NumberQ | DuelQ;
+export interface Recall {
+  total: number;
+  soft: boolean;
+  count: number;
+}
+
+export type Question = PlayQ | InsuranceQ | BetQ | NumberQ | RecallQ;
 
 export interface HandOutcome {
   cards: Card[];
@@ -120,7 +119,7 @@ export interface Outcome {
   net: number;
 }
 
-export type Answer = Action | boolean | number | [number, number?];
+export type Answer = Action | boolean | number | [number, number?] | Recall;
 
 let qid = 0;
 
@@ -137,7 +136,7 @@ export class Engine {
   wager = 1;
 
   private get bankroll() {
-    return this.s.scoreMode === "bankroll";
+    return scoringOf(this.s) === "bankroll";
   }
 
   /** Whole units the player can still put on the table. */
@@ -166,8 +165,8 @@ export class Engine {
   }
 
   reset() {
-    this.shoe = new Shoe(this.s.decks, this.s.penetration);
-    this.rc = initialCount(this.s.system, this.s.decks);
+    this.shoe = new Shoe(decksOf(this.s), this.s.penetration);
+    this.rc = initialCount(this.s.system, decksOf(this.s));
     this.playsSinceCheck = 0;
   }
 
@@ -180,7 +179,7 @@ export class Engine {
       this.reset();
       this.shuffled = true;
     } else {
-      this.shoe = new Shoe(this.s.decks, this.s.penetration);
+      this.shoe = new Shoe(decksOf(this.s), this.s.penetration);
     }
   }
 
@@ -197,17 +196,12 @@ export class Engine {
   update(next: Settings) {
     const prev = this.s;
     this.s = next;
-    if (prev.decks !== next.decks || prev.system !== next.system || prev.penetration !== next.penetration) this.reset();
+    if (decksOf(prev) !== decksOf(next) || prev.system !== next.system || prev.penetration !== next.penetration) this.reset();
   }
 
   /** Every round comes off the top of the shoe. Bankroll training is always dealt naturally. */
   get natural() {
-    return this.training && (this.s.scoreMode === "bankroll" || this.s.dealing === "natural");
-  }
-
-  /** Training sessions deal every card from one shoe, so the count is real. */
-  get live() {
-    return this.s.sessionType === "training";
+    return this.training && (this.bankroll || this.s.dealing === "natural");
   }
 
   get training() {
@@ -241,9 +235,8 @@ export class Engine {
     }
   }
 
-  /** Card of a given value; drawn from the shoe (and counted) in live mode. */
+  /** Take a card of a given value out of the shoe and count it. */
   private card(v: number): Card {
-    if (!this.live) return cardOfValue(v);
     let c = this.shoe.takeValue(v);
     if (!c) {
       this.reshuffle();
@@ -251,11 +244,6 @@ export class Engine {
     }
     this.see(c);
     return c;
-  }
-
-  private randomCard(): Card {
-    if (!this.live) return cardOfValue(pickWeightedValue());
-    return this.dealFromShoe();
   }
 
   /** Draw the top card of the shoe and add it to the running count. */
@@ -270,8 +258,7 @@ export class Engine {
   }
 
   private others(): Card[] {
-    if (!this.live) return [];
-    return Array.from({ length: this.s.otherCards }, () => this.randomCard());
+    return Array.from({ length: this.s.otherCards }, () => this.dealFromShoe());
   }
 
   private handTypes(): HandType[] {
@@ -280,19 +267,11 @@ export class Engine {
 
   /** Why a session can't start with these settings, or null if it can. */
   startProblem(): string | null {
-    const hands = this.handTypes().length > 0;
-    if (this.training) {
-      const t = this.s.train;
-      if (!t.strategy && !t.deviations && !t.count && !t.bet) return "Pick at least one thing to train.";
-      if ((t.strategy || t.deviations) && !hands) return "Pick a hand type to play.";
-      return null;
-    }
-    switch (this.s.exercise) {
-      case "truecount":
-        return this.balanced ? null : `${SYSTEMS[this.s.system].name} is unbalanced, so there's no true count to convert.`;
-      default:
-        return null;
-    }
+    if (!this.training) return null;
+    const t = this.s.train;
+    if (!t.strategy && !t.deviations && !t.count && !t.bet) return "Pick at least one thing to train.";
+    if ((t.strategy || t.deviations) && !this.handTypes().length) return "Pick a hand type to play.";
+    return null;
   }
 
   /** Index plays worked out from EV for these rules, limited to the hand types being practised. */
@@ -334,8 +313,8 @@ export class Engine {
         return this.trueCountQ();
       case "decks":
         return this.trayQ();
-      case "duel":
-        return this.duelQ();
+      case "add":
+        return this.recallQ();
     }
   }
 
@@ -507,7 +486,7 @@ export class Engine {
     const dealer = this.card(pickWeightedValue());
     const hand = vals.map((v) => this.card(v));
     const others = this.others();
-    const useDev = this.training && this.s.train.deviations;
+    const useDev = this.s.train.deviations;
     const tc = useDev ? this.liveTc() : undefined;
     const up = upValue(dealer);
     const lim = this.limits();
@@ -540,7 +519,6 @@ export class Engine {
     const pool = this.deviationPool();
     if (pool.length === 0) return this.playQ(pick(this.handTypes()) ?? "hard");
     const dev = pick(pool);
-    const spread = this.s.tcSpread;
 
     // Can't cover the insurance half-bet: deal an ordinary hand instead.
     if (dev === "ins" && !this.canInsure()) return this.playQ(pick(this.handTypes()) ?? "hard");
@@ -548,7 +526,7 @@ export class Engine {
       const dealer = this.card(1);
       const hand = [this.card(randInt(2, 10)), this.card(randInt(2, 9))];
       const others = this.others();
-      const tc = this.live ? this.liveTc() : INSURANCE_INDEX + randInt(-spread, spread);
+      const tc = this.liveTc();
       const take = tc >= INSURANCE_INDEX;
       return {
         id: ++qid,
@@ -558,19 +536,18 @@ export class Engine {
         hand,
         others,
         tc,
-        showTc: !this.live || this.showLiveTc,
+        showTc: this.showLiveTc,
         answer: take,
         explain: `Insurance: take at TC ≥ +${INSURANCE_INDEX} (TC ${fmtSigned(tc)}) → ${take ? "Yes" : "No"}`,
       };
     }
 
-    const idx = dev.index;
     // Hard totals get a random two-card make-up; soft hands and pairs are what they are.
     const vals = dev.type === "hard" ? twoCardHard(dev.values[0] + dev.values[1]) : dev.values;
     const dealer = this.card(dev.up === 11 ? 1 : dev.up);
     const hand = vals.map((v) => this.card(v));
     const others = this.others();
-    const tc = this.live ? this.liveTc() : idx + randInt(-spread, spread);
+    const tc = this.liveTc();
     const lim = this.limits();
     const res = correctPlay(hand, dev.up, r, tc, lim, this.devRange);
     return {
@@ -581,7 +558,7 @@ export class Engine {
       hand,
       others,
       tc,
-      showTc: !this.live || this.showLiveTc,
+      showTc: this.showLiveTc,
       allowed: allowedActions(hand, r, lim),
       answer: res.action,
       explain: this.playExplain(hand, dev.up, res.action, res.note ?? describeIndex(dev), tc),
@@ -590,14 +567,8 @@ export class Engine {
 
   // ---------- Playing hands out (bankroll mode) ----------
 
-  /** Draw a card (from the shoe in live mode, so it is counted) that satisfies pred. */
-  drawCard(pred: (c: Card) => boolean = () => true): Card {
-    if (!this.live) {
-      for (;;) {
-        const c = cardOfValue(pickWeightedValue());
-        if (pred(c)) return c;
-      }
-    }
+  /** Draw and count the next card in the shoe that satisfies pred. */
+  private drawCard(pred: (c: Card) => boolean = () => true): Card {
     for (let attempt = 0; attempt < 2; attempt++) {
       const cards = this.shoe.cards;
       for (let i = cards.length - 1; i >= 0; i--) {
@@ -687,7 +658,7 @@ export class Engine {
   private stepQ(q: PlayQ | InsuranceQ, hands: Card[][], active: number, shown: number, allowed: Action[], staked: number): PlayQ {
     const cards = hands[active];
     const up = upValue(q.dealer);
-    const tc = q.tc === undefined ? undefined : this.live ? this.liveTc() : q.tc;
+    const tc = q.tc === undefined ? undefined : this.liveTc();
     const lim: PlayLimits = { noDouble: !allowed.includes("D"), noSplit: !allowed.includes("P"), noSurrender: !allowed.includes("R") };
     const res = correctPlay(cards, up, this.rules, tc, lim, this.devRange);
     const { soft } = handTotal(cards);
@@ -867,8 +838,7 @@ export class Engine {
 
   private countQ(): NumberQ {
     const n = this.s.flashCards;
-    const continuous = this.s.countContinuous || this.live;
-    if (continuous) {
+    if (this.s.countContinuous) {
       this.shuffleIfNeeded(n);
       const flash = Array.from({ length: n }, () => this.dealFromShoe());
       const askTc = this.s.askTcAfterCount && this.balanced;
@@ -899,6 +869,19 @@ export class Engine {
     };
   }
 
+  /** Quick add: a count to hold on to while adding up a hand. */
+  private recallQ(): RecallQ {
+    const count = randInt(-8, 8);
+    const size = randInt(2, Math.min(6, Math.max(2, this.s.addCards)));
+    let hand: Card[];
+    do {
+      const deck = new Shoe(1, 1);
+      hand = Array.from({ length: size }, () => deck.draw()!);
+    } while (handTotal(hand).total > 21);
+    const answer = { ...handTotal(hand), count };
+    return { id: ++qid, kind: "recall", category: "add", hand, answer, explain: `${hand.map((c) => (c.rank === "T" ? "10" : c.rank)).join(" ")} is ${fmtRecall(answer, true)}` };
+  }
+
   private countCheck(): NumberQ {
     return {
       id: ++qid,
@@ -914,7 +897,7 @@ export class Engine {
 
   /** Discard tray: how many decks are left, judged from the tray's height alone. */
   private trayQ(): NumberQ {
-    const total = this.s.decks * 52;
+    const total = decksOf(this.s) * 52;
     const step = this.s.deckStep;
     // Somewhere between a few rounds in and the cut card.
     const played = randInt(Math.round(total * 0.08), Math.round(total * 0.85));
@@ -926,7 +909,7 @@ export class Engine {
       category: "decks",
       flash: [],
       prompt: "Decks left?",
-      sub: `${this.s.decks}-deck shoe · nearest ${fmtDecks(step)}`,
+      sub: `${decksOf(this.s)}-deck shoe · nearest ${fmtDecks(step)}`,
       answer,
       tolerance: step,
       tray: { played, total },
@@ -934,30 +917,9 @@ export class Engine {
     };
   }
 
-  /** EV duel: which of two spots is worth more, each played perfectly? */
-  private duelQ(): DuelQ {
-    const r = this.rules;
-    for (let tries = 0; ; tries++) {
-      const x = duelSpot(r);
-      const y = duelSpot(r);
-      const gap = Math.abs(x.ev - y.ev);
-      // Not a coin flip, not a giveaway; widen the window if we're unlucky.
-      if (gap < 0.02 || (gap > 0.35 && tries < 50)) continue;
-      const answer = x.ev > y.ev ? 0 : 1;
-      return {
-        id: ++qid,
-        kind: "duel",
-        category: "duel",
-        spots: [x, y],
-        answer,
-        explain: `${spotLabel(x)}: ${ACTION_LABEL[x.play]} ${fmtEv(x.ev)} · ${spotLabel(y)}: ${ACTION_LABEL[y.play]} ${fmtEv(y.ev)}`,
-      };
-    }
-  }
-
   private trueCountQ(): NumberQ {
     const step = this.s.deckStep;
-    const steps = Math.max(1, Math.round(this.s.decks / step));
+    const steps = Math.max(1, Math.round(decksOf(this.s) / step));
     const dl = randInt(1, steps) * step;
     const rc = randInt(Math.round(-4 * Math.max(dl, 1)), Math.round(7 * Math.max(dl, 1)));
     const tc = roundTc(rc / dl, this.s.rounding);
@@ -972,34 +934,6 @@ export class Engine {
       explain: `${fmtSigned(rc)} ÷ ${fmtDecks(dl)} = ${(rc / dl).toFixed(2)} → ${fmtSigned(tc)} (${this.s.rounding})`,
     };
   }
-}
-
-// ---------- minigames ----------
-
-/** A random two-card spot (no naturals) with its best play and EV at a neutral count. */
-function duelSpot(r: Rules): DuelSpot {
-  for (;;) {
-    const a = pickWeightedValue();
-    const b = pickWeightedValue();
-    if ((a === 1 && b === 10) || (a === 10 && b === 1)) continue;
-    const hand = [cardOfValue(a), cardOfValue(b)];
-    const dealer = cardOfValue(pickWeightedValue());
-    const up = upValue(dealer);
-    const evs = evsFor(hand, up, r, 0);
-    const play = bestPlay(hand, up, r, 0);
-    const ev = evs[play];
-    if (ev === undefined) continue;
-    return { hand, dealer, play, ev };
-  }
-}
-
-export function fmtEv(ev: number) {
-  const s = Math.abs(ev).toFixed(3);
-  return ev > 0.0005 ? `+${s}u` : ev < -0.0005 ? `−${s}u` : `${s}u`;
-}
-
-function spotLabel(x: DuelSpot) {
-  return `${handLabel(x.hand)} vs ${upLabel(upValue(x.dealer))}`;
 }
 
 // ---------- helpers ----------
@@ -1036,6 +970,11 @@ export function fmtSigned(n: number) {
   return n > 0 ? `+${s}` : s;
 }
 
+export const fmtTotal = (r: Recall) => `${r.soft ? "soft" : "hard"} ${r.total}`;
+
+/** A quick add answer: "soft 18, +5", or in full, "soft 18, and the count was +5". */
+export const fmtRecall = (r: Recall, full = false) => `${fmtTotal(r)}, ${full ? "and the count was " : ""}${fmtSigned(r.count)}`;
+
 export function decksLeftLabel(d: number) {
   return `${fmtDecks(d)} deck${d === 1 ? "" : "s"} left`;
 }
@@ -1052,8 +991,10 @@ export function checkAnswer(q: Question, a: Answer): boolean {
       return a === q.answer;
     case "bet":
       return a === q.answer;
-    case "duel":
-      return a === q.answer;
+    case "recall": {
+      const r = a as Recall;
+      return r.total === q.answer.total && r.soft === q.answer.soft && r.count === q.answer.count;
+    }
     case "number": {
       const [x, y] = Array.isArray(a) ? a : [a as number, undefined];
       const ok1 = Math.abs(x - q.answer) < 1e-6 || (q.tray !== undefined && q.tolerance !== undefined && Math.abs(x - (q.tray.total - q.tray.played) / 52) <= q.tolerance + 1e-6);

@@ -171,6 +171,33 @@ export function stampDown(slip: HTMLElement, ok: boolean) {
   return () => ctx.revert();
 }
 
+/** Call `step` on every frame, with the milliseconds since the last, until the returned function is called. */
+export function everyFrame(step: (dt: number) => void) {
+  const tick = (_: number, dt: number) => step(dt);
+  gsap.ticker.add(tick);
+  return () => gsap.ticker.remove(tick);
+}
+
+/** The alarm clock: a nudge with each tick, a hop when time is short, and the hammer going between the bells when it's up. */
+export function rattle(clock: HTMLElement, how: "tick" | "late" | "ring") {
+  const k = pace();
+  if (!k) return;
+  const ctx = gsap.context(() => {
+    if (how !== "ring") {
+      const far = how === "late" ? 7 : 1.6;
+      gsap.fromTo(clock, { rotation: gsap.utils.random([-far, far]), y: how === "late" ? -5 : 0 }, { rotation: 0, y: 0, duration: 0.45, ease: "elastic.out(1.2, 0.3)", overwrite: true });
+      return;
+    }
+    gsap
+      .timeline()
+      .set(clock, { y: 0 })
+      .fromTo(clock, { rotation: -7, x: -3 }, { rotation: 7, x: 3, duration: 0.045, repeat: 15, yoyo: true, ease: "none" })
+      .to(clock, { rotation: 0, x: 0, duration: 0.4, ease: "elastic.out(1, 0.3)" });
+    gsap.fromTo("[data-hammer]", { rotation: -24, svgOrigin: "60 32" }, { rotation: 24, duration: 0.045, repeat: 16, yoyo: true, ease: "none", clearProps: "transform" });
+  }, clock);
+  return () => ctx.revert();
+}
+
 const CONFETTI = ["#f2d35d", "#e0736a", "#7fa3d6", "#6fb26a", "#eda05c", "#f6f4ee"];
 
 /** The contents of a hole punch, thrown from a point. */
@@ -274,6 +301,8 @@ export function popUpHome(root: HTMLElement) {
   if (!k) return;
   // Both layouts are in the page; animating the hidden one would bake in the wrong positions.
   const seen = (sel: string) => all(root, sel).filter((el) => el.offsetWidth > 0);
+  // The notebook keeps its other section in place, unseen.
+  const shown = (el: Element) => !el.closest("[inert]");
   const ctx = gsap.context(() => {
     const tl = gsap.timeline({ delay: 0.12 });
     finishWithin(tl, 1200 + 2400 * k);
@@ -283,12 +312,12 @@ export function popUpHome(root: HTMLElement) {
       // The pad lands, its loose pages settle, then the choices are stuck on and circled one by one.
       .from(seen("[data-sheet]"), { x: "5rem", y: "2rem", rotation: 5, autoAlpha: 0, duration: 0.55 * k, ease: "power3.out" }, 0.05)
       .from(seen("[data-under]"), { rotation: (i) => [7, -5][i % 2], x: "1.5rem", duration: 0.8 * k, ease: "back.out(1.4)" }, 0.2)
-      .from(seen("[data-piece]"), { scale: 1.5, y: "-1.5rem", rotation: () => rand(-24, 24), autoAlpha: 0, "--lift": 1, duration: 0.24 * k, ease: "power2.in", stagger: 0.06 * k, clearProps: "transform,--lift" }, 0.5 * k)
+      .from(seen("[data-piece]").filter(shown), { scale: 1.5, y: "-1.5rem", rotation: () => rand(-24, 24), autoAlpha: 0, "--lift": 1, duration: 0.24 * k, ease: "power2.in", stagger: 0.06 * k, clearProps: "transform,--lift" }, 0.5 * k)
       // The cards stay flat and stiff: a squared-up packet slides in, sweeps open from one end, and two more are dealt on top.
       .from(packet, { x: (_, el) => -el.getBoundingClientRect().right - 80, rotation: -70, duration: 0.55 * k, ease: "power3.out" }, 0.1)
       .from(fan, { rotation: -38, x: () => Number(gsap.getProperty(fan[0], "x")), duration: 0.5 * k, ease: "power2.inOut" }, 0.5 * k)
       .from(seen("[data-dealt]"), { y: (_, el) => innerHeight - el.getBoundingClientRect().top + 60, x: "-=90", rotation: "-=200", duration: 0.5 * k, ease: "power3.out", stagger: 0.16 * k }, 0.95 * k);
-    all(root, "[data-sheet] .pencil").filter((s) => s.parentElement!.getAttribute("aria-pressed") === "true").forEach((s, i) => drawPencil(s as unknown as SVGSVGElement, (0.6 + i * 0.06) * k));
+    all(root, "[data-sheet] .pencil").filter((s) => s.parentElement!.getAttribute("aria-pressed") === "true" && shown(s)).forEach((s, i) => drawPencil(s as unknown as SVGSVGElement, (0.6 + i * 0.06) * k));
     [1000, 1160].forEach((ms) => sfx.ambient("card", 0.45, ms * k));
     sfx.ambient("page", 0.5, 120);
 
@@ -518,7 +547,7 @@ function prune(src: Element, copy: HTMLElement, top: number, bottom: number) {
 }
 
 /**
- * A slice of an element as a stiff piece of paper, with a back and a shadow that falls as it turns.
+ * A slice of an element as a stiff piece of paper, with a back, that darkens as it turns from the light.
  * Slices run across the page (turning about X) unless `upright` gives the height of upright ones (turning about Y).
  */
 function panel(src: HTMLElement, start: number, size: number, back: HTMLElement, upright?: number) {
@@ -646,8 +675,6 @@ export function flipPage(page: HTMLElement, host: HTMLElement, over: boolean, sw
   }
   const spare = page.querySelector<HTMLElement>("[data-tab=behind]");
   if (spare) spare.style.opacity = "0";
-  const shadow = box({ left: `${left}px`, top: `${top + 40}px`, width: `${p.width}px`, height: `${height - 40}px`, opacity: "0", background: "linear-gradient(90deg, #2b1e0a, transparent)" });
-  still.append(shadow);
   const layer = sheet("30");
   layer.append(box({ left: `${left}px`, top: `${top}px`, width: `${p.width}px`, height: "0", transformStyle: "preserve-3d" }, parts[0].el));
   // The wire runs through the page, so it stays in front of it.
@@ -667,7 +694,6 @@ export function flipPage(page: HTMLElement, host: HTMLElement, over: boolean, sw
     parts.forEach((s, i) => s.turn(i ? bend : hinge, hinge + bend * (i - 0.5), hinge + bend * (i + 0.5)));
     // Left of the wire the page covers no part of the notebook, so that's where it can slip behind.
     layer.style.zIndex = hinge < -190 ? "1" : "30";
-    shadow.style.opacity = String(0.42 * Math.sin(Math.PI * gsap.utils.clamp(0, 1, t / 0.45)));
     // The notebook drifts with the mouse; keep up with it.
     const now = page.getBoundingClientRect();
     for (const el of [still, layer, front]) el.style.translate = `${now.left - p.left}px ${now.top - p.top}px`;
@@ -842,27 +868,52 @@ export function slideSheet(el: HTMLElement) {
 
 let endReport: (() => void) | null = null;
 
-/** Copies of the pieces of paper showing on a report, laid exactly over them, so they can leave after the page has changed. */
+const onScreen = (el: HTMLElement) => {
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.bottom > 0 && r.top < innerHeight;
+};
+
+/** Copies of the papers showing on a report, laid exactly over them, so they can leave after the page has changed. */
 function liftPapers(root: HTMLElement, layer: HTMLElement) {
-  return all(root, "[data-slip],[data-loose]").flatMap((el) => {
+  return all(root, "[data-slip],[data-loose]:not([data-title])").filter(onScreen).map((el) => {
     const r = el.getBoundingClientRect();
-    if (r.bottom < 0 || r.top > innerHeight || !r.width) return [];
     const copy = el.cloneNode(true) as HTMLElement;
-    Object.assign(copy.style, { width: `${r.width}px`, height: `${r.height}px`, margin: "0" });
+    Object.assign(copy.style, { width: `${r.width}px`, height: `${r.height}px`, margin: "0", transform: "none", opacity: "1", visibility: "visible" });
     // The layout inside depends on how wide the page is.
     const page = el.closest<HTMLElement>("[data-report]")!.getBoundingClientRect();
     const frame = box({ left: `${page.left}px`, top: `${r.top}px`, width: `${page.width}px` }, copy);
     frame.className = "@container";
     copy.style.marginLeft = `${r.left - page.left}px`;
     layer.append(frame);
-    return [frame];
+    return { frame: frame as HTMLElement, right: r.right, small: el.dataset.loose !== undefined };
   });
 }
 
+/** A slip of paper that can turn from a line of the sessions list into the title of its page, or back again. */
+function sessionSlip(line: HTMLElement, title: HTMLElement) {
+  const [l, h] = [line.getBoundingClientRect(), title.getBoundingClientRect()];
+  const row = line.cloneNode(true) as HTMLElement;
+  Object.assign(row.style, { position: "absolute", left: "0.875rem", top: "0", width: `${l.width}px`, height: `${l.height}px`, border: "none" });
+  const name = title.cloneNode(true) as HTMLElement;
+  name.className = title.className.replace(/\bpaper\b|\bedge-\d\b/g, "");
+  Object.assign(name.style, { position: "absolute", left: "0", top: "0", width: `${h.width}px`, whiteSpace: "nowrap" });
+  const window = box({ inset: "0", overflow: "hidden" }, row, name);
+  const el = box({ left: "0", top: "0", zIndex: "1" }, window);
+  el.className = "paper edge-3";
+  const pad = parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.875;
+  return {
+    el,
+    row,
+    name,
+    asLine: { x: l.left - pad, y: l.top, width: l.width + pad * 2, height: l.height },
+    asTitle: { x: h.left, y: h.top, width: h.width, height: h.height },
+  };
+}
+
 /**
- * Go into one session, or back to the list. Going in, its line is picked up off the list while the other papers are
- * swept aside, carried to the top and turned over to show its name; then its sheets are dealt out from under it. Going
- * back, they're swept the other way, the report returns, and the line drops into its place.
+ * Go into one session, or back to the list. Going in, its line lifts off the list and shrinks into the title of the
+ * new page while the other papers are swept off to the left, and its sheets slide up from below. Going back runs the
+ * same way in reverse. Nothing crosses over anything else on the way.
  * `swap` has to change the page there and then.
  */
 export function pullReport(root: HTMLElement, date: number, into: boolean, swap: () => void) {
@@ -870,57 +921,64 @@ export function pullReport(root: HTMLElement, date: number, into: boolean, swap:
   const k = pace();
   const layer = document.getElementById("sweep-layer");
   if (!k || !layer) return swap();
-  const line = () => root.querySelector<HTMLElement>(`[data-session="${date}"]`);
+  const find = () => root.querySelector<HTMLElement>(into ? `[data-session="${date}"]` : "[data-title]");
+  // The line and the title are never on the page together, so the first one is measured before it goes.
   const papers = liftPapers(root, layer);
-  const picked = into ? line() : null;
-  const r = picked?.getBoundingClientRect();
-  let strip: HTMLElement | null = null;
-  if (picked && r) {
-    const copy = picked.cloneNode(true) as HTMLElement;
-    copy.style.border = "none";
-    strip = box({ left: `${r.left - 14}px`, top: `${r.top}px`, width: `${r.width + 28}px`, height: `${r.height}px`, padding: "0 14px", zIndex: "1" }, copy);
-    strip.className = "paper edge-2";
-    strip.style.setProperty("--lift", "0.5");
-    layer.append(strip);
-  }
+  const before = find()!;
+  const stand = before.cloneNode(true) as HTMLElement;
+  const was = before.getBoundingClientRect();
+  Object.assign(stand.style, { position: "absolute", left: `${was.left}px`, top: `${was.top}px`, width: `${was.width}px`, height: `${was.height}px`, margin: "0" });
+  layer.append(stand);
   swap();
-  const slips = all(root, "[data-slip]");
-  const loose = all(root, "[data-loose]");
+  const after = root.querySelector<HTMLElement>(into ? "[data-title]" : `[data-session="${date}"]`);
+  const slip = after && onScreen(after) ? sessionSlip(into ? stand : after, into ? after : stand) : null;
+  if (slip) stand.replaceWith(slip.el);
+  // Nowhere to go back to, as when a session is deleted: the title leaves with the rest.
+  else papers.unshift({ frame: stand, right: was.right, small: true });
+
+  // Measured before anything is moved. Whatever is below the window can simply be there.
+  const slips = all(root, "[data-slip]").filter(onScreen);
+  const loose = all(root, "[data-loose]").filter((el) => el !== after);
+  const arriving = [...loose, ...slips].map((el) => ({ el, right: el.getBoundingClientRect().right }));
   const tl = gsap.timeline({ onComplete: () => endReport?.() });
   endReport = () => {
     endReport = null;
     tl.progress(1).kill();
-    [...papers, strip].forEach((el) => el?.remove());
-    gsap.set([...slips, ...loose], { clearProps: "transform,opacity,visibility" });
+    [...papers.map((p) => p.frame), slip?.el].forEach((el) => el?.remove());
+    gsap.set([...slips, ...loose, after], { clearProps: "transform,opacity,visibility" });
   };
-  const away = (into ? -1 : 1) * (innerWidth + 60);
+  // The line has been picked up, so it leaves a gap in the list it came from.
+  const gap = layer.querySelector<HTMLElement>(`.\\@container [data-session="${date}"]`);
+  if (gap) gap.style.visibility = "hidden";
+  const tilt = (i: number) => [-1.6, 1.2, -1, 1.5][i % 4];
+  // Everything moves the same distance, so the sheets keep their order and never overlap.
+  const below = innerHeight * 0.9;
+
+  if (slip) {
+    const [from, to] = into ? [slip.asLine, slip.asTitle] : [slip.asTitle, slip.asLine];
+    const [hide, show] = into ? [slip.row, slip.name] : [slip.name, slip.row];
+    tl.set(after, { autoAlpha: 0 }, 0)
+      .fromTo(slip.el, from, { ...to, duration: 0.56 * k, ease: "power3.inOut" }, 0)
+      .to(slip.el, { "--lift": 0.55, duration: 0.2 * k, ease: "power2.out" }, 0)
+      .to(slip.el, { "--lift": 0, duration: 0.2 * k, ease: "power2.in" }, 0.36 * k)
+      .fromTo(hide, { opacity: 1 }, { opacity: 0, duration: 0.16 * k, ease: "none" }, 0.14 * k)
+      .fromTo(show, { opacity: 0 }, { opacity: 1, duration: 0.18 * k, ease: "none" }, 0.28 * k)
+      .set(after, { autoAlpha: 1 }, 0.58 * k)
+      .set(slip.el, { autoAlpha: 0 }, 0.58 * k)
+      .call(() => sfx.play("card"), [], 0.5 * k);
+  }
   sfx.play("sweep");
-  tl.to(papers, { x: away, rotation: (i) => (into ? -1 : 1) * (3 + (i % 3) * 2), duration: 0.42 * k, ease: "power2.in", stagger: 0.025 * k }, into ? 0.08 * k : 0);
-  if (into && strip && r) {
-    const title = root.querySelector<HTMLElement>("[data-title]")!;
-    const to = title.getBoundingClientRect();
-    const others = loose.filter((el) => el !== title);
-    tl.to(strip, { y: "-0.6rem", rotation: -1.2, scale: 1.02, duration: 0.12 * k, ease: "power2.out" }, 0)
-      .to(strip, { x: to.left - r.left + 14, y: to.top + to.height / 2 - r.top - r.height / 2, rotation: 0, scale: 1, duration: 0.4 * k, ease: "power3.inOut" }, 0.12 * k)
-      .call(() => sfx.play("flip"), [], 0.5 * k)
-      .to(strip, { rotationX: 90, transformPerspective: 900, duration: 0.11 * k, ease: "sine.in" }, 0.52 * k)
-      .set(strip, { autoAlpha: 0 })
-      .set(title, { autoAlpha: 0 }, 0)
-      .set(title, { autoAlpha: 1 }, 0.63 * k)
-      .fromTo(title, { rotationX: -90, transformPerspective: 900 }, { rotationX: 0, duration: 0.24 * k, ease: "back.out(1.8)", immediateRender: false }, 0.63 * k)
-      .from(others, { autoAlpha: 0, y: "-0.75rem", duration: 0.24 * k, ease: "power2.out", stagger: 0.04 * k }, 0.66 * k)
-      // Dealt down the page from behind the title.
-      .from(slips, { autoAlpha: 0, duration: 0.01, stagger: 0.06 * k }, 0.5 * k)
-      .from(slips, { y: (_, el) => Math.max(-innerHeight, to.top - el.getBoundingClientRect().top), rotation: (i) => [-4, 3, -2, 4][i % 4], duration: 0.5 * k, ease: "power3.out", stagger: 0.06 * k }, 0.5 * k)
-      .call(() => sfx.play("page"), [], 0.5 * k);
+  if (into) {
+    tl.to(papers.map((p) => p.frame), { x: (i) => -papers[i].right - 40, rotation: tilt, duration: 0.36 * k, ease: "power2.in", stagger: 0.02 * k }, 0)
+      .from(slips, { y: below, rotation: tilt, duration: 0.62 * k, ease: "power3.out", stagger: 0.045 * k }, 0.3 * k)
+      .from(loose, { autoAlpha: 0, y: "-0.6rem", duration: 0.26 * k, ease: "power2.out", stagger: 0.04 * k }, 0.5 * k)
+      .call(() => sfx.play("page"), [], 0.34 * k);
   } else {
-    tl.from([...loose, ...slips], { x: -innerWidth - 60, rotation: (i) => -3 - (i % 3) * 2, duration: 0.5 * k, ease: "power3.out", stagger: 0.03 * k }, 0.2 * k);
-    const home = line();
-    if (home) {
-      tl.call(() => sfx.play("card"), [], 0.84 * k)
-        .from(home, { y: "-1.1rem", rotation: -1.5, duration: 0.45 * k, ease: "bounce.out", clearProps: "transform" }, 0.72 * k)
-        .fromTo(home, { backgroundColor: "rgba(242, 211, 93, 0.75)" }, { backgroundColor: "rgba(242, 211, 93, 0)", duration: 0.9 * k, ease: "power1.in", clearProps: "backgroundColor" }, 0.72 * k);
-    }
+    const leaving = (small: boolean) => papers.filter((p) => p.small === small).map((p) => p.frame).reverse();
+    tl.to(leaving(true), { opacity: 0, duration: 0.14 * k, ease: "none" }, 0)
+      .to(leaving(false), { y: below, rotation: tilt, duration: 0.34 * k, ease: "power2.in", stagger: 0.015 * k }, 0)
+      .from(arriving.map((a) => a.el), { x: (i) => -arriving[i].right - 40, rotation: tilt, duration: 0.56 * k, ease: "power3.out", stagger: 0.025 * k }, 0.22 * k);
+    if (slip) tl.fromTo(after, { backgroundColor: "rgba(242, 211, 93, 0.6)" }, { backgroundColor: "rgba(242, 211, 93, 0)", duration: 0.8 * k, ease: "power1.in", clearProps: "backgroundColor" }, 0.58 * k);
   }
   finishWithin(tl, 2600);
 }
@@ -930,7 +988,7 @@ export function growStrips(root: HTMLElement, moved = false) {
   const k = pace();
   if (!k) return;
   const ctx = gsap.context(() => {
-    gsap.from(all(root, "[data-strip]"), { scaleX: 0, transformOrigin: "0% 50%", duration: 0.5 * k, ease: "power3.out", stagger: 0.05, delay: moved ? 0.55 * k : 0 });
+    gsap.from(all(root, "[data-strip]"), { scaleX: 0, transformOrigin: "0% 50%", duration: 0.5 * k, ease: "power3.out", stagger: 0.05, delay: moved ? 0.8 * k : 0 });
     // Brought in another way: see pullReport.
     if (!moved) gsap.from(all(root, "[data-slip]"), { y: "1.5rem", rotation: (i) => (i % 2 ? 2 : -2), autoAlpha: 0, duration: 0.4 * k, ease: "power3.out", stagger: 0.06, clearProps: "transform" });
   }, root);

@@ -8,7 +8,7 @@ export type HandType = "hard" | "soft" | "pairs";
 /** A session is either table training (play real hands) or a single focused exercise. */
 export type SessionType = "training" | "exercise";
 export type TrainAspect = "strategy" | "deviations" | "count" | "bet";
-export type ExerciseId = "flash" | "truecount" | "decks" | "duel";
+export type ExerciseId = "flash" | "truecount" | "decks" | "add";
 
 export const TRAIN_ASPECTS: { id: TrainAspect; label: string; usesHands: boolean }[] = [
   { id: "strategy", label: "Basic strategy", usesHands: true },
@@ -18,11 +18,11 @@ export const TRAIN_ASPECTS: { id: TrainAspect; label: string; usesHands: boolean
 ];
 
 /** Drills are only for skills training can't practise on its own (strategy, deviations and bets live there). */
-export const EXERCISES: { id: ExerciseId; label: string; blurb: string }[] = [
-  { id: "flash", label: "Card flash", blurb: "Cards flash past at speed, then enter the running count." },
-  { id: "truecount", label: "True count", blurb: "Convert a running count and decks left into a true count." },
-  { id: "decks", label: "Discard tray", blurb: "Judge how many decks are left from the height of the discard tray." },
-  { id: "duel", label: "EV duel", blurb: "Two spots side by side: pick the one that's worth more to you." },
+export const EXERCISES: { id: ExerciseId; label: string }[] = [
+  { id: "flash", label: "Card flash" },
+  { id: "truecount", label: "True count" },
+  { id: "decks", label: "Discard tray" },
+  { id: "add", label: "Quick add" },
 ];
 
 export const HAND_TYPES: { id: HandType; label: string }[] = [
@@ -44,6 +44,7 @@ export const CATEGORY_LABEL: Record<string, string> = {
   insurance: "Insurance",
   countcheck: "Count check",
   decks: "Discard tray",
+  add: "Quick add",
   duel: "EV duel",
 };
 
@@ -83,7 +84,6 @@ export interface Settings {
 
   // Deviations (index plays are worked out from EV for the table rules)
   insurance: boolean;
-  tcSpread: number;
   /** only index plays whose index is in this range are practised and marked */
   devMin: number;
   devMax: number;
@@ -92,9 +92,14 @@ export interface Settings {
   system: SystemId;
   rounding: Rounding;
   deckStep: number;
+  /** shoe size in drills, kept apart from the house rules */
+  drillDecks: number;
   flashCards: number;
   flashSpeed: number;
   flashGroup: number;
+  /** quick add: the most cards in a hand, and how long it shows (ms) when there's no time limit */
+  addCards: number;
+  addTime: number;
   countContinuous: boolean;
   askTcAfterCount: boolean;
   otherCards: number;
@@ -141,6 +146,10 @@ export interface Settings {
   volume: number; // 0–100
   /** the small noises of things moving on the table */
   ambience: boolean;
+  music: boolean;
+  musicVolume: number; // 0–100
+  /** everything silenced for now, leaving the switches above as they were */
+  muted: boolean;
   animations: "off" | "fast" | "normal";
 
   // Table & cards
@@ -151,6 +160,10 @@ export interface Settings {
   /** colours of the strategy charts and play buttons */
   playColors: PlayColors;
   zenHud: boolean;
+
+  // Developer tools
+  /** graphs of how smoothly the app is drawing */
+  frameGraph: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -179,16 +192,18 @@ export const DEFAULT_SETTINGS: Settings = {
   multiCard: false,
 
   insurance: true,
-  tcSpread: 3,
   devMin: -1,
   devMax: 5,
 
   system: "hilo",
   rounding: "round",
   deckStep: 0.5,
+  drillDecks: 6,
   flashCards: 12,
   flashSpeed: 700,
   flashGroup: 1,
+  addCards: 4,
+  addTime: 2000,
   countContinuous: true,
   askTcAfterCount: false,
   otherCards: 0,
@@ -223,6 +238,9 @@ export const DEFAULT_SETTINGS: Settings = {
   sound: true,
   volume: 60,
   ambience: true,
+  music: true,
+  musicVolume: 50,
+  muted: false,
   animations: "normal",
 
   felt: "green",
@@ -231,7 +249,15 @@ export const DEFAULT_SETTINGS: Settings = {
   cardFace: "classic",
   playColors: "classic",
   zenHud: false,
+
+  frameGraph: false,
 };
+
+/** How this session is scored. Drills are always for points; the choice is kept for training. */
+export const scoringOf = (s: Settings): ScoreMode => (s.sessionType === "exercise" ? "points" : s.scoreMode);
+
+/** Decks in the shoe being dealt from. */
+export const decksOf = (s: Settings) => (s.sessionType === "exercise" ? s.drillDecks : s.decks);
 
 export function rulesOf(s: Settings): Rules {
   return {
@@ -260,8 +286,6 @@ export interface RulePreset {
   /** where the rules apply */
   region: string;
   blurb: string;
-  /** where the rules come from / how sure we are */
-  note: string;
   rules: RuleFields;
   /** shown on the home screen without expanding "More" */
   main?: boolean;
@@ -269,7 +293,7 @@ export interface RulePreset {
 
 /**
  * Rule sets that actually play differently. UK venues publish little, and the ones we found
- * (Grosvenor, Hippodrome, Aspers, Genting) all describe the same game, so they share one preset.
+ * (Grosvenor, Hippodrome, Aspers, Genting) all describe the same game, so they share one preset. Resplitting is assumed not allowed.
  */
 const UK: RuleFields = {
   decks: 6,
@@ -293,7 +317,6 @@ export const PRESETS: RulePreset[] = [
     name: "UK standard",
     region: "Grosvenor, Hippodrome, Aspers, Genting and most UK tables",
     blurb: "6 decks, dealer stands on soft 17, no hole card, double any two, split once",
-    note: "From venue rules and third-party guides; resplitting is assumed not allowed.",
     rules: UK,
     main: true,
   },
@@ -302,7 +325,6 @@ export const PRESETS: RulePreset[] = [
     name: "UK surrender",
     region: "UK tables that offer surrender",
     blurb: "UK standard, plus surrender (no hole card, so a dealer blackjack still takes the whole bet)",
-    note: "Some UK casinos allow surrender on the first two cards.",
     rules: { ...UK, surrender: true },
     main: true,
   },
@@ -311,7 +333,6 @@ export const PRESETS: RulePreset[] = [
     name: "UK hits soft 17",
     region: "Some UK tables",
     blurb: "UK standard, but the dealer hits soft 17",
-    note: "Grosvenor says the soft 17 rule can vary by table.",
     rules: { ...UK, h17: true },
   },
   {
@@ -319,7 +340,6 @@ export const PRESETS: RulePreset[] = [
     name: "UK 9 to 11 doubles",
     region: "Some UK tables",
     blurb: "UK standard, but double on hard 9, 10 and 11 only",
-    note: "No soft doubles and no doubling 8.",
     rules: { ...UK, doubleOn: "9-11" },
   },
   {
@@ -327,7 +347,6 @@ export const PRESETS: RulePreset[] = [
     name: "Vegas S17",
     region: "Higher-limit Las Vegas shoe games",
     blurb: "6 decks, dealer peeks and stands on soft 17, surrender, resplit aces",
-    note: "The best common shoe game.",
     rules: { ...VEGAS, resplitAces: true },
     main: true,
   },
@@ -336,7 +355,6 @@ export const PRESETS: RulePreset[] = [
     name: "Vegas H17",
     region: "Most Las Vegas shoe games",
     blurb: "6 decks, dealer peeks and hits soft 17, surrender",
-    note: "The usual Strip shoe game.",
     rules: { ...VEGAS, h17: true },
     main: true,
   },
@@ -345,7 +363,6 @@ export const PRESETS: RulePreset[] = [
     name: "Atlantic City",
     region: "Atlantic City",
     blurb: "8 decks, dealer peeks and stands on soft 17, surrender",
-    note: "Standard Atlantic City shoe rules.",
     rules: { ...VEGAS, decks: 8 },
   },
   {
@@ -353,7 +370,6 @@ export const PRESETS: RulePreset[] = [
     name: "6:5 blackjack",
     region: "Low-limit tables",
     blurb: "Vegas H17 without surrender, and blackjack pays only 6:5",
-    note: "The 6:5 payout costs more than every other rule here put together.",
     rules: { ...VEGAS, h17: true, surrender: false, bjPays: "6:5" },
   },
   {
@@ -361,7 +377,6 @@ export const PRESETS: RulePreset[] = [
     name: "Lowest edge",
     region: "Every player-friendly option here at once",
     blurb: "1 deck, peek, stands on soft 17, surrender, resplit and hit aces",
-    note: "Not a real table; the best this trainer can deal.",
     rules: { ...VEGAS, decks: 1, resplitAces: true, hitSplitAces: true },
   },
   {
@@ -369,7 +384,6 @@ export const PRESETS: RulePreset[] = [
     name: "Highest edge",
     region: "Every house-friendly option here at once",
     blurb: "8 decks, hits soft 17, no hole card, double 10–11 only, no DAS, 6:5",
-    note: "Not a real table; the worst this trainer can deal.",
     rules: { ...UK, decks: 8, h17: true, das: false, doubleOn: "10-11", bjPays: "6:5" },
   },
 ];
@@ -500,12 +514,15 @@ export function loadSettings(): Settings {
     // Flashcards, deviations and bet spread drills were folded into training.
     if (!EXERCISES.some((e) => e.id === s.exercise)) s.exercise = DEFAULT_SETTINGS.exercise;
     delete s.betShowRc;
+    delete s.tcSpread;
     delete s.drills;
     delete s.exercises;
     delete s.countDuringPlay;
     return {
       ...DEFAULT_SETTINGS,
       ...s,
+      // Drills used to take their shoe from the house rules.
+      drillDecks: s.drillDecks ?? s.decks ?? DEFAULT_SETTINGS.drillDecks,
       train: { ...DEFAULT_SETTINGS.train, ...s.train },
       hands: { ...DEFAULT_SETTINGS.hands, ...s.hands },
     };
@@ -561,4 +578,18 @@ export function clearHistory() {
   try {
     localStorage.removeItem(HISTORY_KEY);
   } catch {}
+}
+
+/** What can be heard, once muting is taken into account. */
+export const heard = (s: Settings) => ({ sound: s.sound && !s.muted, music: s.music && !s.muted });
+
+/** Switch one kind of sound. Doing it while muted unmutes that one alone. */
+export const switchSound = (s: Settings, kind: "sound" | "music", on: boolean): Settings => ({ ...s, ...heard(s), muted: false, [kind]: on });
+
+/** Mute everything, or bring back what was on before. */
+export function toggleMute(s: Settings): Settings {
+  const { sound, music } = heard(s);
+  if (sound || music) return { ...s, muted: true };
+  // With both switched off there's nothing to bring back, so turn both on.
+  return { ...s, muted: false, ...(s.sound || s.music ? {} : { sound: true, music: true }) };
 }

@@ -7,6 +7,9 @@ import { SuitShape } from "./PlayingCard";
 
 const hash = (s: string) => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7) >>> 0;
 
+/** Card edges: a thin line every few pixels, like a real stack seen from the side. */
+export const cardEdges = (dir: "top" | "right") => `repeating-linear-gradient(to ${dir}, #f9f7f1 0 2px, #b5aa97 2px 3px)`;
+
 /** Room round the ring, in rem, for the line to wander outside the words. */
 const RING_PAD = 0.75;
 
@@ -83,7 +86,8 @@ export function TableFrame({ deep }: { deep?: boolean }) {
   const ready = !!size;
   useLayoutEffect(() => (deep && ready && ref.current ? liveTable(ref.current) : undefined), [deep, ready]);
   return (
-    <div ref={ref} className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
+    // Fixed to the window, so the table holds still while papers scroll over it or the page changes length.
+    <div ref={ref} className="pointer-events-none fixed inset-0 overflow-hidden bg-felt" aria-hidden>
       {/* Cut-out suits drifting down between the table and the sheets above it. */}
       {deep &&
         FALLING.map((f, i) => (
@@ -105,6 +109,11 @@ export function TableFrame({ deep }: { deep?: boolean }) {
       ))}
     </div>
   );
+}
+
+/** Under the reports and the receipt: the side of a cardboard box. Fixed, like the table. */
+export function Cardboard() {
+  return <div className="cardboard pointer-events-none fixed inset-0" aria-hidden />;
 }
 
 /** Big squares, as these sheets fill the window. */

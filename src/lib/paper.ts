@@ -73,14 +73,23 @@ function grainTile(seed: number, { fibres, alpha, strays, flecks }: Grain) {
   return c;
 }
 
+interface Crumple {
+  /** pixels along each side */
+  size: number;
+  strength: number;
+  /** how far creases stray from straight */
+  wander: number;
+  /** sizes of facet: how many there are, how far they tip and how sharp their creases are */
+  layers: [count: number, tip: number, crease: number][];
+}
+
 /**
  * Paper that's been screwed up and flattened out again. It's a patchwork of flat facets, each tipped its own way
- * and so catching the light differently, with a worn crease where two meet. Two sizes of facet are laid over each
+ * and so catching the light differently, with a worn crease where two meet. A few sizes of facet are laid over each
  * other, and distances wrap round the edges so the tile repeats.
  */
-function* crumpleTile(seed: number, strength: number): Generator<void, HTMLCanvasElement> {
+function* crumpleTile(seed: number, { size: n, strength, wander: stray, layers }: Crumple): Generator<void, HTMLCanvasElement> {
   const rnd = seeded(seed);
-  const n = 256;
   const c = document.createElement("canvas");
   c.width = c.height = n;
   const g = c.getContext("2d");
@@ -89,7 +98,7 @@ function* crumpleTile(seed: number, strength: number): Generator<void, HTMLCanva
   // Creases wander rather than running dead straight. Whole numbers of waves, so it still repeats.
   const waves = Array.from({ length: 10 }, (_, i) => {
     const f = 1 + Math.floor(i / 2) * 2;
-    return { fx: Math.round((rnd() - 0.5) * 2 * f) || 1, fy: Math.round((rnd() - 0.5) * 2 * f) || 1, at: rnd() * 7, by: 9 / f };
+    return { fx: Math.round((rnd() - 0.5) * 2 * f) || 1, fy: Math.round((rnd() - 0.5) * 2 * f) || 1, at: rnd() * 7, by: (stray * n) / 256 / f };
   });
   const turn = (Math.PI * 2) / n;
   const wander = (x: number, y: number, odd: number) => waves.reduce((v, w, i) => (i % 2 === odd ? v + Math.sin((x * w.fx + y * w.fy) * turn + w.at) * w.by : v), 0);
@@ -103,7 +112,7 @@ function* crumpleTile(seed: number, strength: number): Generator<void, HTMLCanva
       warpY[y * n + x] = (y + wander(x, y, 1) + n) % n;
     }
   }
-  for (const [count, tip, crease] of [[9, 0.42, 0.7], [30, 0.3, 0.5], [90, 0.14, 0.2]] as const) {
+  for (const [count, tip, crease] of layers) {
     const facets = Array.from({ length: count }, () => {
       const a = rnd() * Math.PI * 2;
       return { x: rnd() * n, y: rnd() * n, dx: Math.cos(a), dy: Math.sin(a), level: rnd() - 0.5 };
@@ -227,11 +236,11 @@ export function installPaper() {
   show("--grain-fine", grainTile(11, { fibres: 20000, alpha: 0.04, strays: 0, flecks: 0 }));
   show("--ink-mask", inkTile(5));
   // Creases are slow to work out and only the receipt uses them, so they're done a few rows at a time.
-  const creases = crumpleTile(37, 0.26);
+  const creases = crumpleTile(37, { size: 256, strength: 0.26, wander: 9, layers: [[9, 0.42, 0.7], [30, 0.3, 0.5], [90, 0.14, 0.2]] });
   const next = () => {
     const step = creases.next();
     if (step.done) show("--creases", step.value);
-    else setTimeout(next, 30);
+    else setTimeout(next, 15);
   };
   next();
 }

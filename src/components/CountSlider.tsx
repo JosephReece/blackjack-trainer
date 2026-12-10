@@ -65,7 +65,7 @@ export function CountSlider({ counts, value, changes, onChange }: { counts: numb
         {counts.map((c, i) => (
           <div key={c} className="pointer-events-none relative flex flex-1 flex-col items-center justify-end pb-1">
             <div
-              className={`stock-rough w-[58%] max-w-6 shadow-[0.06rem_0.1rem_0.1rem_rgb(43_30_10/0.4)] ${c < 0 ? "bg-cut-red" : "bg-cut-green"}`}
+              className={`stock-rough w-[58%] max-w-6 ${c < 0 ? "bg-cut-red" : "bg-cut-green"}`}
               style={{ height: changes[i] ? `${0.2 + (changes[i] / most) * 2.5}rem` : 0, transition: `height ${220 * pace()}ms ease-out` }}
             />
             <div className={`mt-1 w-full border-t border-ink/45 pt-0.5 text-center font-pencil leading-none ${i === at ? "text-2xl font-bold" : "text-lg text-ink/80"}`}>

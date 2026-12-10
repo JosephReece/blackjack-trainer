@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, Check, ChevronRight, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Trash2 } from "lucide-react";
 import { ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { CutWord } from "./paper";
@@ -8,6 +8,7 @@ import { growStrips, pace, pullReport } from "@/lib/motion";
 import { fmtSigned } from "@/lib/engine";
 import { MistakeRecord, errorType, fmtUnits } from "@/lib/review";
 import { CATEGORY_LABEL, SessionRecord } from "@/lib/settings";
+import { MistakeTable } from "./MistakeTable";
 import { Segmented } from "./controls";
 
 const fmtDate = (d: number) => new Date(d).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -43,7 +44,7 @@ function DeleteButton({ onDelete, compact }: { onDelete: () => void; compact?: b
   );
 }
 
-function BackButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+export function BackButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
     <button onClick={onClick} className="paper paper-button mb-4 flex items-center gap-1.5 px-3 py-1.5 text-sm">
       <ArrowLeft size="1rem" /> {children}
@@ -51,7 +52,7 @@ function BackButton({ onClick, children }: { onClick: () => void; children: Reac
   );
 }
 
-function Panel({ title, hint, action, children }: { title: string; hint?: string; action?: ReactNode; children: ReactNode }) {
+export function Panel({ title, hint, action, children }: { title: string; hint?: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section data-slip className="paper squared edge-2 p-5 @md:p-7">
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
@@ -177,19 +178,6 @@ function MistakeTypes({ mistakes }: { mistakes: MistakeRecord[] }) {
   );
 }
 
-/** What you answered, then what was right. */
-function Answers({ given, correct }: { given: string; correct: string }) {
-  return (
-    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-ink/90">
-      <X size="0.875rem" strokeWidth={3} className="text-neg" aria-label="You answered" />
-      <span>{given}</span>
-      <ArrowRight size="0.875rem" className="text-ink/70" aria-hidden />
-      <Check size="0.875rem" strokeWidth={3} className="text-pos" aria-label="Correct answer" />
-      <span>{correct}</span>
-    </div>
-  );
-}
-
 interface Spot {
   situation: string;
   given: string;
@@ -219,22 +207,18 @@ function Spots({ spots, unit }: { spots: Spot[]; unit: number }) {
   if (!rows.length) return null;
   return (
     <Panel title="What to practise" hint="The hands costing you the most">
-      <ul className="divide-y divide-dashed divide-ink/35">
-        {rows.slice(0, open ? undefined : SHORT).map((r) => (
-          <li key={`${r.situation}|${r.given}|${r.correct}`} className="flex items-center justify-between gap-4 py-3 first:pt-0">
-            <div className="min-w-0">
-              <div className="text-base">{r.situation}</div>
-              <Answers given={r.given} correct={r.correct} />
-            </div>
-            <div className="shrink-0 text-right">
-              <div className="font-pencil text-2xl leading-none">{fmtUnits(r.ev)}</div>
-              <div className="mt-1 text-sm text-ink/75">
-                {times(r.n)}, {fmtDollars(r.ev * unit)}
-              </div>
-            </div>
-          </li>
-        ))}
-      </ul>
+      <MistakeTable
+        large
+        extra="How often"
+        rows={rows.slice(0, open ? undefined : SHORT).map((r) => ({
+          key: `${r.situation}|${r.given}|${r.correct}`,
+          situation: r.situation,
+          given: r.given,
+          correct: r.correct,
+          ev: r.ev,
+          extra: `${times(r.n)}, ${fmtDollars(r.ev * unit)}`,
+        }))}
+      />
       <ShowAll total={rows.length} open={open} onToggle={() => setOpen(!open)} />
     </Panel>
   );
@@ -313,23 +297,24 @@ function Review({ rec, onBack, onDelete }: { rec: SessionRecord; onBack: () => v
                 <Check size="1rem" strokeWidth={3} className="text-pos" /> A clean session, no mistakes.
               </p>
             ) : (
-              <ul className="divide-y divide-dashed divide-ink/35">
-                {mistakes.slice(0, open ? undefined : SHORT * 2).map((m) => (
-                  <li key={m.i} className="flex items-start justify-between gap-4 py-3 first:pt-0" title={m.explain}>
-                    <div className="min-w-0">
-                      <div className="text-base">
-                        {m.situation}
-                        {m.tc !== undefined && !m.situation.includes("TC") && <span className="ml-2 text-sm text-ink/75">at TC {fmtSigned(m.tc)}</span>}
-                      </div>
-                      <Answers given={m.given} correct={m.correct} />
-                    </div>
-                    <div className="shrink-0 text-right">
-                      {m.evLoss !== undefined && m.evLoss > 0 && <div className="font-pencil text-2xl leading-none">{fmtUnits(m.evLoss)}</div>}
-                      <div className="mt-1 text-sm text-ink/75">{m.note ?? errorType(m)}</div>
-                    </div>
-                  </li>
-                ))}
-              </ul>
+              <MistakeTable
+                large
+                extra="Kind"
+                rows={mistakes.slice(0, open ? undefined : SHORT * 2).map((m) => ({
+                  key: m.i,
+                  situation: (
+                    <>
+                      {m.situation}
+                      {m.tc !== undefined && !m.situation.includes("TC") && <span className="block whitespace-nowrap text-xs text-ink/75 @lg:ml-2 @lg:inline">at TC {fmtSigned(m.tc)}</span>}
+                    </>
+                  ),
+                  given: m.given,
+                  correct: m.correct,
+                  ev: m.evLoss,
+                  extra: m.note ?? errorType(m),
+                  title: m.explain,
+                }))}
+              />
             )}
             {mistakes.length > SHORT * 2 && <ShowAll total={mistakes.length} open={open} onToggle={() => setOpen(!open)} />}
           </Panel>

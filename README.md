@@ -14,20 +14,22 @@ Try it in the browser at **https://josephreece.github.io/blackjack-trainer/**, o
 
 Deal targeted hands (every round is a decision) or naturally from the shoe, and make just the first decision or play every hand through, splits included. Plays within a small EV margin of the best (0.005 units by default) count as close calls and are marked right.
 
-**Drills**: quick exercises for skills a table session doesn't isolate:
+**Drills**: quick exercises for skills a table session doesn't isolate, each with its own options and a crib sheet:
 - Card flash: cards flash past, then enter the running count
 - True count: convert a running count and decks left
 - Discard tray: judge how many decks are left from the height of the discard tray
-- EV duel: two spots side by side, pick the one worth more
+- Quick add: remember a count, total a hand that shows for a moment (soft 18, hard 9), then recall the count
 
 **Also**
 - Strategy charts in the style of a printed card, worked out from EV for the selected rules, with a true-count selector that highlights deviations and a cog for changing rules on the spot
 - House-rule presets for UK and US casinos, plus full rule settings (decks, S17/H17, DAS, surrender, hole card: peek, no hole card or original bets only, doubling restrictions)
 - Counting systems: Hi-Lo, KO, Hi-Opt I and II, Omega II, Zen, Red 7, Wong Halves
 - Points or bankroll scoring (with EV lost shown as you play), session and per-decision timers
+- Framerate graphs under Settings > Developer tools, to see how smoothly it runs on your machine
 - Session history, a stats page and per-session reviews that value each mistake in EV lost
 - Fits any window, from a phone to a large monitor: cards size themselves to the space, with a UI scale setting for everything
-- A paper look throughout: cut-out cards, a notepad of options, charts that unfold like a leaflet and a receipt at the end. Textures, animations ([GSAP](https://gsap.com)) and sounds are all made in code, and the animations and sounds can be turned down or off
+- A paper look throughout: cut-out cards, a notepad of options, charts that unfold like a leaflet and a receipt at the end. Textures, animations ([GSAP](https://gsap.com)) and sound effects are all made in code, and can be turned down or off
+- Background music, one song for the menus and one for a session, with its own switch and volume
 - Card styles, card backs, table paper and strategy chart colours
 
 Settings and history are stored locally: in the app's storage on desktop, or in the browser's local storage on the web version (per browser, so they don't sync between devices).
@@ -103,18 +105,27 @@ Setup, done once on the Mac that holds your Apple Developer account:
 | --- | --- |
 | `H` `S` `D` `P` `R` | Hit, stand, double, split, surrender |
 | `Y` / `N` | Take or decline insurance |
+| `H` / `S` | Call your total hard or soft in Quick add |
 | `1`–`9` | Add a chip to your bet (`0` sits out, `Backspace` undoes) |
-| `1` / `2` or `←` / `→` | Pick a spot in EV duel |
 | `Enter` | Start, deal a bet, or submit a number |
 | `Space` | Next hand |
 | `C` | Strategy charts |
-| `M` | Mute or unmute |
+| `M` | Mute or unmute everything |
 | `Esc` | Pause, or close a panel |
 
 ## Notes
 
 Basic strategy and deviations are worked out from expected value, not copied from fixed tables. The model uses the shoe's real deck count with the player's cards and the dealer's upcard removed, and shifts the composition for the true count. Charts and indices therefore follow whichever rules you pick, including single and double deck. Deviation indices are computed for Hi-Lo. House-rule presets reflect typical published rules and vary between casinos, so check the table's rule card.
 
+## Credits
+
+Both songs are by Kevin MacLeod, and are used with silence trimmed, volume adjusted and files made smaller:
+
+- "[Lobby Time](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1600054)" Kevin MacLeod (incompetech.com), licensed under [Creative Commons: By Attribution 4.0](https://creativecommons.org/licenses/by/4.0/)
+- "[Cool Vibes](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100863)" Kevin MacLeod (incompetech.com), licensed under [Creative Commons: By Attribution 4.0](https://creativecommons.org/licenses/by/4.0/)
+
+The fonts are [Besley](https://fontsource.org/fonts/besley), [Londrina Solid](https://fontsource.org/fonts/londrina-solid) and [Gaegu](https://fontsource.org/fonts/gaegu), under the SIL Open Font License 1.1. The app lists all of this under Settings > Credits.
+
 ## Licence
 
-[MIT](LICENSE)
+The code is [MIT](LICENSE). The music in `src/music` and the fonts keep their own licences, above.
