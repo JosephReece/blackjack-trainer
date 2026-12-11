@@ -9,7 +9,7 @@ import { CARD_BACKS, FELTS, BackPattern, CardBack, CardFace, Felt, feltVars } fr
 import { CardLookContext, PlayingCard } from "./PlayingCard";
 import { sfx } from "@/lib/sound";
 import { SYSTEMS, SystemId, ROUNDING_LABEL, Rounding } from "@/lib/counting";
-import { BET_PRESETS, DEFAULT_SETTINGS, EXERCISES, HAND_TYPES, Settings, TRAIN_ASPECTS, fmtEdge, heard, houseEdge, matchBetPreset, scoringOf, switchSound } from "@/lib/settings";
+import { BET_PRESETS, DEFAULT_SETTINGS, EXERCISES, HAND_TYPES, Settings, TRAIN_ASPECTS, fmtEdge, heard, houseEdge, matchBetPreset, scoringOf, switchSound, withFewest, withMost } from "@/lib/settings";
 import { Chip, Row, Section, Segmented, Stepper, Toggle } from "./controls";
 import { PlayColorPicker } from "./PlayColors";
 import { RuleRows } from "./RuleRows";
@@ -213,8 +213,11 @@ export function SettingsPanel({
             <Row label="Cards at once">
               <Segmented value={s.flashGroup} onChange={(v) => set("flashGroup", v)} options={[1, 2, 3, 4].map((n) => ({ value: n, label: String(n) }))} />
             </Row>
-            <Row label="Quick add cards" hint="The most in a hand">
-              <Stepper value={Math.min(6, s.addCards)} min={2} max={6} onChange={(v) => set("addCards", v)} />
+            <Row label="Quick add fewest cards">
+              <Stepper value={s.addFewest} min={2} max={6} onChange={(v) => onChange(withFewest(s, v))} />
+            </Row>
+            <Row label="Quick add most cards">
+              <Stepper value={Math.min(6, s.addCards)} min={2} max={6} onChange={(v) => onChange(withMost(s, v))} />
             </Row>
             <Row label="Quick add speed" hint="How long the cards show when Time per decision is off">
               <Stepper value={s.addTime} min={300} max={6000} step={100} onChange={(v) => set("addTime", v)} format={(v) => `${(v / 1000).toFixed(1)}s`} />

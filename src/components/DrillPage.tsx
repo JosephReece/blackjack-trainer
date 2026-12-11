@@ -5,7 +5,7 @@ import type { Card, Rank } from "@/lib/cards";
 import { SYSTEMS, initialCount, roundTc } from "@/lib/counting";
 import { fmtDecks, fmtSigned } from "@/lib/engine";
 import { pressOn } from "@/lib/motion";
-import { EXERCISES, ExerciseId, Settings } from "@/lib/settings";
+import { EXERCISES, ExerciseId, Settings, withFewest, withMost } from "@/lib/settings";
 import { sfx } from "@/lib/sound";
 import { Segmented, Stepper } from "./controls";
 import { PlayingCard } from "./PlayingCard";
@@ -102,8 +102,11 @@ export function DrillPage({ s, set, setSettings }: { s: Settings; set: Set; setS
             <OptionRow label="Cards show" open={!s.decisionLimit} title={s.decisionLimit ? "The time limit sets this" : undefined}>
               <Stepper value={s.addTime} min={300} max={6000} step={100} onChange={(v) => set("addTime", v)} format={seconds} />
             </OptionRow>
+            <OptionRow label="Fewest cards">
+              <Segmented value={s.addFewest} onChange={(v) => setSettings(withFewest(s, v))} options={[2, 3, 4, 5, 6].map((n) => ({ value: n, label: String(n) }))} />
+            </OptionRow>
             <OptionRow label="Most cards">
-              <Segmented value={Math.min(6, s.addCards)} onChange={(v) => set("addCards", v)} options={[2, 3, 4, 5, 6].map((n) => ({ value: n, label: String(n) }))} />
+              <Segmented value={Math.min(6, s.addCards)} onChange={(v) => setSettings(withMost(s, v))} options={[2, 3, 4, 5, 6].map((n) => ({ value: n, label: String(n) }))} />
             </OptionRow>
           </>
         )}

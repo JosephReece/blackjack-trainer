@@ -872,7 +872,8 @@ export class Engine {
   /** Quick add: a count to hold on to while adding up a hand. */
   private recallQ(): RecallQ {
     const count = randInt(-8, 8);
-    const size = randInt(2, Math.min(6, Math.max(2, this.s.addCards)));
+    const most = Math.min(6, Math.max(2, this.s.addCards));
+    const size = randInt(Math.min(most, Math.max(2, this.s.addFewest)), most);
     let hand: Card[];
     do {
       const deck = new Shoe(1, 1);

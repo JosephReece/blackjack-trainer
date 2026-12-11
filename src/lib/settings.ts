@@ -97,7 +97,8 @@ export interface Settings {
   flashCards: number;
   flashSpeed: number;
   flashGroup: number;
-  /** quick add: the most cards in a hand, and how long it shows (ms) when there's no time limit */
+  /** quick add: the fewest and most cards in a hand, and how long it shows (ms) when there's no time limit */
+  addFewest: number;
   addCards: number;
   addTime: number;
   countContinuous: boolean;
@@ -205,6 +206,7 @@ export const DEFAULT_SETTINGS: Settings = {
   flashCards: 12,
   flashSpeed: 700,
   flashGroup: 1,
+  addFewest: 2,
   addCards: 4,
   addTime: 2000,
   countContinuous: true,
@@ -535,6 +537,10 @@ export function loadSettings(): Settings {
     return DEFAULT_SETTINGS;
   }
 }
+
+/** Quick add's hand sizes, with either end set to `n`. The other end moves along if it has to. */
+export const withFewest = (s: Settings, n: number): Settings => ({ ...s, addFewest: n, addCards: Math.max(n, s.addCards) });
+export const withMost = (s: Settings, n: number): Settings => ({ ...s, addCards: n, addFewest: Math.min(n, s.addFewest) });
 
 export function saveSettings(s: Settings) {
   try {
