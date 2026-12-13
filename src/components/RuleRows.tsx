@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import type { RuleFields } from "@/lib/settings";
+import { ANY_SPLITS, type RuleFields } from "@/lib/settings";
 import { Segmented, Stepper, Toggle } from "./controls";
 
 function Group({ title, children }: { title: string; children: ReactNode }) {
@@ -91,12 +91,12 @@ export function RuleRows({ r, onChange }: { r: RuleFields; onChange: (patch: Par
         </Group>
         <Group title="Splitting">
           <Rule label="Most hands">
-            <Segmented value={r.splitHands} onChange={(v) => onChange({ splitHands: v })} options={[2, 3, 4].map((n) => ({ value: n, label: String(n) }))} />
+            <Segmented value={r.splitHands} onChange={(v) => onChange({ splitHands: v })} options={[2, 3, 4, ANY_SPLITS].map((n) => ({ value: n, label: n === ANY_SPLITS ? "Any" : String(n) }))} />
           </Rule>
           <Rule label="Resplit aces" hint={r.splitHands > 2 ? undefined : "Needs more than 2 hands"}>
             <Toggle value={r.resplitAces} onChange={(v) => onChange({ resplitAces: v })} disabled={r.splitHands <= 2} />
           </Rule>
-          <Rule label="Hit split aces" hint="Otherwise one card each">
+          <Rule label="Hit split aces" hint="And double them if you can double after a split. Otherwise one card each">
             <Toggle value={r.hitSplitAces} onChange={(v) => onChange({ hitSplitAces: v })} />
           </Rule>
         </Group>

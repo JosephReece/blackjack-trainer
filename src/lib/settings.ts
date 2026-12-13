@@ -50,6 +50,9 @@ export const CATEGORY_LABEL: Record<string, string> = {
 
 export type ScoreMode = "points" | "bankroll";
 
+/** splitHands for a table with no limit on resplitting. A number rather than Infinity, which JSON can't store. */
+export const ANY_SPLITS = 99;
+
 export interface Settings {
   /** settings format version, for one-off migrations */
   v?: number;
@@ -68,7 +71,7 @@ export interface Settings {
   obo: boolean;
   doubleOn: DoubleOn;
   bjPays: BjPays;
-  /** most hands one pair can become (2 = no resplitting) */
+  /** most hands one pair can become (2 = no resplitting, ANY_SPLITS = no limit) */
   splitHands: number;
   resplitAces: boolean;
   hitSplitAces: boolean;
@@ -171,7 +174,7 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  v: 6,
+  v: 7,
   sessionType: "training",
   train: { strategy: true, deviations: false, count: false, bet: false },
   exercise: "flash",
@@ -185,9 +188,9 @@ export const DEFAULT_SETTINGS: Settings = {
   obo: false,
   doubleOn: "any",
   bjPays: "3:2",
-  splitHands: 2,
-  resplitAces: false,
-  hitSplitAces: false,
+  splitHands: ANY_SPLITS,
+  resplitAces: true,
+  hitSplitAces: true,
   penetration: 0.75,
   presetId: "grosvenor",
 
@@ -300,7 +303,8 @@ export interface RulePreset {
 
 /**
  * Rule sets that actually play differently. UK venues publish little, and the ones we found
- * (Grosvenor, Hippodrome, Aspers, Genting) all describe the same game, so they share one preset. Resplitting is assumed not allowed.
+ * (Grosvenor, Hippodrome, Aspers, Genting) all describe the same game, so they share one preset. Any pair can be resplit
+ * as often as it comes, aces included.
  */
 const UK: RuleFields = {
   decks: 6,
@@ -311,19 +315,21 @@ const UK: RuleFields = {
   obo: false,
   doubleOn: "any",
   bjPays: "3:2",
-  splitHands: 2,
-  resplitAces: false,
-  hitSplitAces: false,
+  splitHands: ANY_SPLITS,
+  resplitAces: true,
+  hitSplitAces: true,
   penetration: 0.75,
 };
-const VEGAS: RuleFields = { ...UK, enhc: false, surrender: true, splitHands: 4 };
+const VEGAS: RuleFields = { ...UK, enhc: false, surrender: true, splitHands: 4, resplitAces: false, hitSplitAces: false };
+
+const UK_PRESETS = ["grosvenor", "uk-surrender", "uk-h17", "uk-911"];
 
 export const PRESETS: RulePreset[] = [
   {
     id: "grosvenor",
     name: "UK standard",
     region: "Grosvenor, Hippodrome, Aspers, Genting and most UK tables",
-    blurb: "6 decks, dealer stands on soft 17, no hole card, double any two, split once",
+    blurb: "6 decks, dealer stands on soft 17, no hole card, double any two, resplit any pair, hit and double split aces",
     rules: UK,
     main: true,
   },
@@ -383,15 +389,15 @@ export const PRESETS: RulePreset[] = [
     id: "best",
     name: "Lowest edge",
     region: "Every player-friendly option here at once",
-    blurb: "1 deck, peek, stands on soft 17, surrender, resplit and hit aces",
+    blurb: "1 deck, peek, stands on soft 17, surrender, resplit, hit and double aces",
     rules: { ...VEGAS, decks: 1, resplitAces: true, hitSplitAces: true },
   },
   {
     id: "worst",
     name: "Highest edge",
     region: "Every house-friendly option here at once",
-    blurb: "8 decks, hits soft 17, no hole card, double 10–11 only, no DAS, 6:5",
-    rules: { ...UK, decks: 8, h17: true, das: false, doubleOn: "10-11", bjPays: "6:5" },
+    blurb: "8 decks, hits soft 17, no hole card, double 10–11 only, no DAS, split once, 6:5",
+    rules: { ...UK, decks: 8, h17: true, das: false, doubleOn: "10-11", bjPays: "6:5", splitHands: 2, resplitAces: false, hitSplitAces: false },
   },
 ];
 
@@ -421,6 +427,7 @@ export function houseEdge(r: Omit<RuleFields, "penetration">): number {
   if (r.enhc && !r.obo) e += 0.11;
   if (r.doubleOn === "9-11") e += 0.09;
   if (r.doubleOn === "10-11") e += 0.18;
+  // Resplitting beyond four hands is too rare to change it.
   if (r.splitHands <= 2) e += 0.05;
   else if (r.splitHands === 3) e += 0.01;
   if (r.resplitAces && r.splitHands > 2) e -= 0.08;
@@ -436,9 +443,10 @@ export function ruleTags(s: Omit<RuleFields, "penetration">): string[] {
   const t = [`${s.decks} deck${s.decks > 1 ? "s" : ""}`, s.h17 ? "H17" : "S17", s.das ? "DAS" : "No DAS", s.surrender ? "Surrender" : "No surrender"];
   if (s.enhc) t.push(s.obo ? "No hole card, original bets only" : "No hole card");
   if (s.bjPays === "6:5") t.push("Blackjack 6:5");
-  if (s.splitHands > 2) t.push(`Resplit to ${s.splitHands}`);
+  if (s.splitHands >= ANY_SPLITS) t.push("Resplit any number");
+  else if (s.splitHands > 2) t.push(`Resplit to ${s.splitHands}`);
   if (s.resplitAces && s.splitHands > 2) t.push("Resplit aces");
-  if (s.hitSplitAces) t.push("Hit split aces");
+  if (s.hitSplitAces) t.push(s.das ? "Hit and double split aces" : "Hit split aces");
   if (s.doubleOn !== "any") t.push(`Double ${s.doubleOn.replace("-", " to ")}`);
   return t;
 }
@@ -514,6 +522,11 @@ export function loadSettings(): Settings {
     if (s.v < 4) {
       s.otherCards = 0;
       s.v = 4;
+    }
+    // UK tables let you resplit, aces included, and play split aces. Anyone still on a UK preset's old split rules moves with it.
+    if (s.v < 7) {
+      if (UK_PRESETS.includes(s.presetId) && s.splitHands === 2 && !s.resplitAces) Object.assign(s, { splitHands: ANY_SPLITS, resplitAces: true, hitSplitAces: true });
+      s.v = 7;
     }
     // Cards size themselves to the window now, so there's no card size to pick.
     delete s.cardSize;

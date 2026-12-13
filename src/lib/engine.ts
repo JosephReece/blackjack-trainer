@@ -745,9 +745,9 @@ export class Engine {
           continue;
         }
         const hands = [...played.map((p) => p.cards), h, ...queue.map((x) => [x])];
-        // Double after split only when the bankroll covers one more stake (never on split aces).
+        // Double after split only when the bankroll covers one more stake (on split aces only where they can be hit).
         const r = yield* this.playHand(q, hands, played.length, {
-          canDouble: !aces && this.s.das && staked + units <= this.budget,
+          canDouble: (!aces || this.s.hitSplitAces) && this.s.das && staked + units <= this.budget,
           canSplit: canResplit,
           staked,
           first: true,
